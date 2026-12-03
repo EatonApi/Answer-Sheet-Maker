@@ -97,6 +97,26 @@ public sealed class SheetProject
 
         p.HeaderTemplate ??= ModuleFactory.Create("info");
         p.Modules ??= new List<ModuleBase>();
+
+        // 旧项目用单一「定位点边长」(MarkerSizeMm)；新版拆成宽 / 高。若 JSON 里没有新字段但有旧字段，则两者都等于旧边长。
+        bool hasNewMarkerDims = json.Contains("\"MarkerWidthMm\"", StringComparison.Ordinal) ||
+                                json.Contains("\"MarkerHeightMm\"", StringComparison.Ordinal);
+        if (!hasNewMarkerDims)
+        {
+            int i = json.IndexOf("\"MarkerSizeMm\"", StringComparison.Ordinal);
+            if (i >= 0)
+            {
+                int c = json.IndexOf(':', i) + 1;
+                int e = json.IndexOfAny(new[] { ',', '}', ' ' }, c);
+                if (e > c && double.TryParse(json.Substring(c, e - c).Trim(),
+                        System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out double oldSize) && oldSize > 0)
+                {
+                    p.Settings.MarkerWidthMm = oldSize;
+                    p.Settings.MarkerHeightMm = oldSize;
+                }
+            }
+        }
         // 旧版本解答题没有「每题高度」字段（或写成 null），补成空列表 = 全部跟随统一高度
         EnsureSolutionHeights(p.HeaderTemplate);
         foreach (var m in p.Modules) EnsureSolutionHeights(m);

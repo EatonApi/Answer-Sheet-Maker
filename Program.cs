@@ -18,10 +18,11 @@ public sealed class App : Application
 
         SheetProject initial = null;
 
-        // 命令行直接带项目文件（例如双击 .dtk.json 关联打开）时跳过引导
+        // 命令行直接带项目文件（例如双击 .dtk 关联打开）时跳过引导；旧的 .dtk.json 仍兼容
         var args = (e.Args != null && e.Args.Length > 0) ? e.Args : CommandLineArgs;
         string argFile = args.FirstOrDefault(a =>
-            a.EndsWith(".dtk.json", StringComparison.OrdinalIgnoreCase) && File.Exists(a));
+            (a.EndsWith(".dtk", StringComparison.OrdinalIgnoreCase) ||
+             a.EndsWith(".dtk.json", StringComparison.OrdinalIgnoreCase)) && File.Exists(a));
         if (argFile != null)
         {
             try

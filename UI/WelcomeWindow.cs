@@ -113,7 +113,7 @@ public sealed class WelcomeWindow : Window
         var actions = new StackPanel { Margin = new Thickness(0, 28, 0, 0) };
         actions.Children.Add(ActionCard("①  新建项目", "填写标题、纸张、栏数并选择保存位置，创建后立即开始编辑",
             New_Click, true));
-        actions.Children.Add(ActionCard("②  打开原有项目", "从电脑中选择已有的 .dtk.json 项目文件",
+        actions.Children.Add(ActionCard("②  打开原有项目", "从电脑中选择已有的 .dtk 项目文件（兼容旧 .dtk.json）",
             Open_Click, false));
         actions.Children.Add(ActionCard("③  打开历史项目", "从右侧最近项目列表中选择，或打开最近一次编辑的项目",
             History_Click, false));
@@ -282,7 +282,7 @@ public sealed class WelcomeWindow : Window
     {
         var dlg = new OpenFileDialog
         {
-            Filter = "答题卡项目|*.dtk.json|JSON|*.json|所有文件|*.*",
+            Filter = "答题卡项目|*.dtk;*.dtk.json|JSON|*.json|所有文件|*.*",
             Title = "打开答题卡项目"
         };
         if (dlg.ShowDialog() != true) return;

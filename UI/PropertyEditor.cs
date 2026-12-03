@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using System.Reflection;
+using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -13,12 +14,16 @@ public sealed class PropertyEditor : StackPanel
     private static readonly string[] GroupOrder =
     {
         "通用", "区域大小", "常规", "纸张与分页", "标题文字", "版式", "答题区外框", "全卷填涂模板",
-        "选择题字符模板", "考号区字符模板", "页眉页脚",
-        "四角定位点", "每面唯一标识", "选择题", "选择题排列", "中括号样式", "填空题", "解答题",
-        "考生信息", "涂考号区", "考号填涂样式", "自定义区", "图片", "编辑器"
+        "选择题字符模板", "考号区字符模板", "页眉页脚", "广东·检测区页眉", "广东·页脚与标识", "广东·特征点",
+        "四角定位点", "多栏分割线", "左侧定位条", "每面唯一标识",
+        "选择题", "选择题排列", "中括号样式", "填空题", "解答题",
+        "考生信息", "条形码区", "涂考号区", "考号填涂样式", "自定义区", "图片", "编辑器"
     };
 
     public event Action ValueChanged;
+
+    /// <summary>选择外部图片后导入项目 assets 目录并返回相对路径；由主窗口注入。</summary>
+    public Func<string, string> ImportImage { get; set; }
 
     private object _target;
 
@@ -36,10 +41,31 @@ public sealed class PropertyEditor : StackPanel
             return;
         }
 
+        // 固定信息栏（智学网 / 广东高考）：主体版式不可修改，属性面板只留文字内容项
+        bool zhixueInfo = target is StudentInfoModule zxInfo &&
+                          zxInfo.InfoStyle == InfoBarStyle.ZhixueFixed;
+        bool guangdongInfo = target is StudentInfoModule gdInfo &&
+                             gdInfo.InfoStyle == InfoBarStyle.GuangdongFixed;
+        if (zhixueInfo || guangdongInfo)
+            Children.Add(new TextBlock
+            {
+                Text = zhixueInfo
+                    ? "智学网样式：考生信息栏主体版式为固定设计，仅可修改下方文字内容。"
+                    : "广东高考样式：考生信息栏主体版式为固定设计，" +
+                      "可修改下方文字内容、字体、颜色与字号（字号在「条形码区」内）。",
+                Margin = new Thickness(8, 6, 8, 2), Foreground = Brushes.DimGray,
+                TextWrapping = TextWrapping.Wrap, FontSize = 11
+            });
+
         var props = target.GetType()
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetCustomAttribute<PropAttribute>() != null)
             .Select(p => (Prop: p, Attr: p.GetCustomAttribute<PropAttribute>()))
+            .Where(x => guangdongInfo
+                ? x.Attr.GuangdongContent
+                : zhixueInfo
+                    ? x.Attr.ZhixueContent && ZhixueModeVisible((StudentInfoModule)target, x.Attr)
+                    : !x.Attr.CustomOnly)
             .OrderBy(x => GroupRank(x.Attr.Group))
             .ThenBy(x => x.Attr.Order)
             .ThenBy(x => x.Prop.Name)
@@ -57,6 +83,15 @@ public sealed class PropertyEditor : StackPanel
                 Padding = new Thickness(2)
             });
         }
+    }
+
+    /// <summary>智学网下按考号填写方式收起无关属性：填涂模式不显示条形码项，条形码模式不显示填涂项。</summary>
+    private static bool ZhixueModeVisible(StudentInfoModule m, PropAttribute attr)
+    {
+        if (attr.Group == "条形码区") return m.ZhixueMode == ZhixueInputMode.Barcode;
+        if (attr.Group == "涂考号区" || attr.Group == "考号填涂样式")
+            return m.ZhixueMode == ZhixueInputMode.CandidateNo;
+        return true;
     }
 
     private static int GroupRank(string group)
@@ -114,11 +149,25 @@ public sealed class PropertyEditor : StackPanel
             editor = BuildNumberListEditor(bm.BlankCount, bm.StartNumber,
                 bm.CustomNumber, bm.HasCustomNumber, bm.SetQuestionNumber, bm.ClearAllQuestionNumbers);
         }
+        else if (t == typeof(List<SolutionImage>) && target is SolutionModule solPics &&
+            prop.Name == nameof(SolutionModule.Images))
+        {
+            editor = BuildSolutionImageEditor(solPics);
+        }
         else if (t == typeof(List<int>) && target is ChoiceModule cm2 &&
             prop.Name == nameof(ChoiceModule.OptionCounts))
         {
             editor = BuildIntListEditor(cm2.QuestionCount, cm2.StartNumber,
                 cm2.CustomOptionCount, cm2.HasCustomOptionCount, cm2.SetOptionCount, cm2.ClearAllOptionCounts);
+        }
+        else if (t == typeof(List<int>) && target is BlankModule bmBlanks &&
+            prop.Name == nameof(BlankModule.PerQuestionBlanks))
+        {
+            editor = BuildIntListEditor(bmBlanks.BlankCount, bmBlanks.StartNumber,
+                bmBlanks.CustomBlankCount, bmBlanks.HasCustomBlankCount,
+                bmBlanks.SetBlankCount, bmBlanks.ClearAllBlankCounts,
+                max: 12, unit: "小题", resetText: "全部恢复默认空数",
+                toolTip: "本小题的空数；留空 = 使用「默认每题空数」。范围 1~12");
         }
         else if (t == typeof(bool))
         {
@@ -197,6 +246,152 @@ public sealed class PropertyEditor : StackPanel
             grid.Children.Add(editor);
         }
         return grid;
+    }
+
+    /// <summary>解答题框内图片：插入到大题或某一小题，设置相对位置与大小。</summary>
+    private FrameworkElement BuildSolutionImageEditor(SolutionModule sol)
+    {
+        var root = new StackPanel();
+        var add = new Button
+        {
+            Content = "＋ 插入图片",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(0, 2, 0, 4)
+        };
+        add.Click += (_, _) =>
+        {
+            string picked = PickImageFile();
+            if (picked == null) return;
+            string rel = ImportImage?.Invoke(picked) ?? picked;
+            sol.Images ??= new List<SolutionImage>();
+            sol.Images.Add(new SolutionImage { ImagePath = rel, QuestionIndex = -1 });
+            ValueChanged?.Invoke();
+            Build(sol);
+        };
+        root.Children.Add(add);
+
+        if (sol.Images == null || sol.Images.Count == 0)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = "尚未插入图片。图片可归属整道大题或某一小题，位置只能在所属答题区域内移动。",
+                Foreground = Brushes.Gray, FontSize = 10, TextWrapping = TextWrapping.Wrap
+            });
+            return root;
+        }
+
+        for (int i = 0; i < sol.Images.Count; i++)
+        {
+            int imgIdx = i;
+            var pic = sol.Images[i];
+            var card = new GroupBox
+            {
+                Header = $"图片 {i + 1} — {Path.GetFileName(pic.ImagePath ?? "")}",
+                Margin = new Thickness(0, 3, 0, 3), Padding = new Thickness(3)
+            };
+            var inner = new StackPanel();
+
+            var targetRow = new Grid { Margin = new Thickness(0, 1, 0, 3) };
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
+            targetRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+            var targetLabel = new TextBlock { Text = "放置于", VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(targetLabel, 0);
+            targetRow.Children.Add(targetLabel);
+
+            var options = new List<string> { "整道大题" };
+            for (int q = 0; q < Math.Clamp(sol.QuestionCount, 1, 200); q++)
+                options.Add($"第 {sol.NumberFor(q)} 题答题框");
+            var combo = new ComboBox { ItemsSource = options, IsEditable = false };
+            int targetIdx = pic.QuestionIndex < 0 ? 0
+                : Math.Clamp(pic.QuestionIndex + 1, 0, options.Count - 1);
+            bool changing = true;
+            combo.SelectedIndex = targetIdx;
+            changing = false;
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (changing) return;
+                pic.QuestionIndex = combo.SelectedIndex <= 0 ? -1 : combo.SelectedIndex - 1;
+                // 换归属后把坐标归零，避免沿用上一区域的位置造成意外布局
+                pic.Xmm = 0; pic.Ymm = 0;
+                ValueChanged?.Invoke();
+            };
+            Grid.SetColumn(combo, 1);
+            targetRow.Children.Add(combo);
+
+            var change = new Button { Content = "更换…", Padding = new Thickness(3, 1, 3, 1) };
+            change.Click += (_, _) =>
+            {
+                string picked = PickImageFile();
+                if (picked == null) return;
+                pic.ImagePath = ImportImage?.Invoke(picked) ?? picked;
+                ValueChanged?.Invoke();
+                Build(sol);
+            };
+            Grid.SetColumn(change, 2);
+            targetRow.Children.Add(change);
+
+            var del = new Button { Content = "删除", Padding = new Thickness(3, 1, 3, 1) };
+            del.Click += (_, _) =>
+            {
+                sol.Images.RemoveAt(imgIdx);
+                ValueChanged?.Invoke();
+                Build(sol);
+            };
+            Grid.SetColumn(del, 3);
+            targetRow.Children.Add(del);
+            inner.Children.Add(targetRow);
+
+            var pos = new Grid { Margin = new Thickness(0, 1, 0, 1) };
+            for (int c = 0; c < 4; c++)
+                pos.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            AddNumberCell(pos, 0, "X(mm)", pic.Xmm, v => { pic.Xmm = v; ValueChanged?.Invoke(); });
+            AddNumberCell(pos, 1, "Y(mm)", pic.Ymm, v => { pic.Ymm = v; ValueChanged?.Invoke(); });
+            AddNumberCell(pos, 2, "宽(mm)", pic.WidthMm, v => { pic.WidthMm = v; ValueChanged?.Invoke(); });
+            AddNumberCell(pos, 3, "高(mm)", pic.HeightMm, v => { pic.HeightMm = v; ValueChanged?.Invoke(); });
+            inner.Children.Add(pos);
+            inner.Children.Add(new TextBlock
+            {
+                Text = "宽 / 高留 0 = 按图片原始比例自动计算；可在预览页直接拖动图片与蓝色手柄调整。",
+                Foreground = Brushes.Gray, FontSize = 9, TextWrapping = TextWrapping.Wrap
+            });
+            card.Content = inner;
+            root.Children.Add(card);
+        }
+        return root;
+    }
+
+    private static void AddNumberCell(Grid grid, int col, string label, double value, Action<double> setter)
+    {
+        var cell = new StackPanel { Margin = new Thickness(0, 0, 2, 0) };
+        cell.Children.Add(new TextBlock { Text = label, FontSize = 9, Foreground = Brushes.Gray });
+        var tb = new TextBox
+        {
+            Text = value.ToString("0.#", CultureInfo.InvariantCulture),
+            Padding = new Thickness(2, 1, 2, 1)
+        };
+        void Apply()
+        {
+            if (double.TryParse(tb.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                setter(Math.Clamp(v, 0, 400));
+        }
+        tb.LostFocus += (_, _) => Apply();
+        tb.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) Apply(); };
+        cell.Children.Add(tb);
+        Grid.SetColumn(cell, col);
+        grid.Children.Add(cell);
+    }
+
+    private static string PickImageFile()
+    {
+        var dlg = new OpenFileDialog
+        {
+            Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp|所有文件|*.*",
+            Title = "选择要插入的图片"
+        };
+        return dlg.ShowDialog() == true ? dlg.FileName : null;
     }
 
     /// <summary>解答题「每题高度」：按题目数量逐行生成输入框，0 = 跟随统一高度。</summary>
@@ -412,7 +607,9 @@ public sealed class PropertyEditor : StackPanel
     private FrameworkElement BuildIntListEditor(
         int count, int startNumber,
         Func<int, int> custom, Func<int, bool> hasCustom,
-        Action<int, int> set, Action clearAll)
+        Action<int, int> set, Action clearAll,
+        int max = 200, string unit = "题", string resetText = "全部恢复默认选项数",
+        string toolTip = "本题的选项个数；留空 = 使用「选项数量」默认值。范围 1~200；判断题的逐题选项数不生效")
     {
         var panel = new StackPanel();
         var rows = new StackPanel();
@@ -426,7 +623,7 @@ public sealed class PropertyEditor : StackPanel
 
             var label = new TextBlock
             {
-                Text = $"第 {startNumber + i} 题" + (hasCustom(i) ? " *" : ""),
+                Text = $"第 {startNumber + i} {unit}" + (hasCustom(i) ? " *" : ""),
                 VerticalAlignment = VerticalAlignment.Center, FontSize = 11,
                 Foreground = hasCustom(i) ? Brushes.DarkBlue : Brushes.Gray
             };
@@ -438,7 +635,7 @@ public sealed class PropertyEditor : StackPanel
             {
                 Text = cur > 0 ? cur.ToString() : "",
                 VerticalContentAlignment = VerticalAlignment.Center,
-                ToolTip = "本题的选项个数；留空 = 使用「选项数量」默认值。范围 1~200；判断题的逐题选项数不生效"
+                ToolTip = toolTip
             };
             void CommitOpt()
             {
@@ -448,12 +645,12 @@ public sealed class PropertyEditor : StackPanel
                 {
                     if (!int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) v = 0;
                     if (v < 0) v = 0;
-                    if (v > 200) v = 200;
+                    if (v > max) v = max;
                 }
                 set(idx, v);
                 int nv = custom(idx);
                 tb.Text = nv > 0 ? nv.ToString() : "";
-                label.Text = $"第 {startNumber + idx} 题" + (hasCustom(idx) ? " *" : "");
+                label.Text = $"第 {startNumber + idx} {unit}" + (hasCustom(idx) ? " *" : "");
                 label.Foreground = hasCustom(idx) ? Brushes.DarkBlue : Brushes.Gray;
                 ValueChanged?.Invoke();
             }
@@ -474,7 +671,7 @@ public sealed class PropertyEditor : StackPanel
         });
         var reset = new Button
         {
-            Content = "全部恢复默认选项数", HorizontalAlignment = HorizontalAlignment.Left,
+            Content = resetText, HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(6, 2, 6, 2), FontSize = 11
         };
         reset.Click += (_, _) =>

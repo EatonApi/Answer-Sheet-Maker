@@ -14,23 +14,25 @@
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "E:\\dtk制作\\AnswerSheetMaker\\AnswerSheetMaker.csproj",
+      "projectUniqueName": "E:\\dtk制作\\AnswerSheetStudio\\AnswerSheetStudio.csproj",
       "projectName": "AnswerSheetStudio",
-      "projectPath": "E:\\dtk制作\\AnswerSheetMaker\\AnswerSheetMaker.csproj",
+      "projectPath": "E:\\dtk制作\\AnswerSheetStudio\\AnswerSheetStudio.csproj",
       "packagesPath": "C:\\Users\\Eaton\\.nuget\\packages\\",
-      "outputPath": "E:\\dtk制作\\AnswerSheetMaker\\obj\\",
+      "outputPath": "E:\\dtk制作\\AnswerSheetStudio\\obj\\",
       "projectStyle": "PackageReference",
       "fallbackFolders": [
         "D:\\Program Files\\VSStudioShared\\NuGetPackages"
       ],
       "configFilePaths": [
         "C:\\Users\\Eaton\\AppData\\Roaming\\NuGet\\NuGet.Config",
-        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config"
+        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
+        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
       ],
       "originalTargetFrameworks": [
         "net10.0-windows"
       ],
       "sources": {
+        "C:\\Program Files (x86)\\Microsoft SDKs\\NuGetPackages\\": {},
         "https://api.nuget.org/v3/index.json": {}
       },
       "frameworks": {

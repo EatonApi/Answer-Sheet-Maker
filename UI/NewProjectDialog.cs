@@ -8,13 +8,14 @@ using Microsoft.Win32;
 namespace AnswerSheetStudio.UI;
 
 /// <summary>
-/// 引导页「新建项目」表单：填标题、选纸张 / 栏数 / 保存位置后直接落盘创建 .dtk.json。
+/// 引导页「新建项目」表单：填标题、选纸张 / 栏数 / 保存位置后直接落盘创建 .dtk。
 /// 创建逻辑抽成静态方法 CreateProjectFile，便于自动化验证无需弹出真实对话框。
 /// </summary>
 public sealed class NewProjectDialog : Window
 {
     private readonly TextBox _titleBox = new();
     private readonly TextBox _subtitleBox = new();
+    private readonly ComboBox _styleBox = new();
     private readonly ComboBox _paperBox = new();
     private readonly ComboBox _columnBox = new();
     private readonly TextBox _folderBox = new();
@@ -32,9 +33,9 @@ public sealed class NewProjectDialog : Window
     {
         Title = "新建答题卡项目";
         Width = 720;
-        Height = 700;
+        Height = 760;
         MinWidth = 620;
-        MinHeight = 620;
+        MinHeight = 680;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.NoResize;
         Background = Brushes.White;
@@ -63,6 +64,15 @@ public sealed class NewProjectDialog : Window
         _subtitleBox.VerticalContentAlignment = VerticalAlignment.Center;
         _subtitleBox.TextChanged += (_, _) => UpdatePreview();
         _subtitleBox.ToolTip = "可多行（Enter 换行）；清空则不显示副标题";
+
+        // 样式预设：统测样式1 / 智学网样式（复用现有模块，仅切换样式相关设置）
+        _styleBox.FontSize = 14;
+        _styleBox.Padding = new Thickness(6);
+        foreach (var preset in StylePresets.All)
+            _styleBox.Items.Add(new ComboBoxItem { Content = preset.Name, Tag = preset.Key });
+        _styleBox.SelectedIndex = 0;
+        // 广东高考样式只支持 A4 单栏：切换预设时同步锁定纸张 / 栏数，A3 项直接禁用
+        _styleBox.SelectionChanged += (_, _) => SyncColumns();
 
         _paperBox.FontSize = 14;
         _paperBox.Padding = new Thickness(6);
@@ -153,16 +163,28 @@ public sealed class NewProjectDialog : Window
         var form = new Grid { Margin = new Thickness(0, 2, 0, 0) };
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
         form.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < 7; i++)
+        for (int i = 0; i < 8; i++)
             form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        AddRow(form, 0, "文件标题", _titleBox, "同时作为答题卡主标题与默认文件名");
-        AddRow(form, 1, "副标题", _subtitleBox, "显示在主标题下方，可多行；留空则不显示（如「答题卡 科目：____ 考试时间：__ 分钟」）");
-        AddRow(form, 2, "纸张类型", _paperBox, "A4 每面 1 栏；A3 是一整张纸，可再分栏");
+        var styleCell = new StackPanel();
+        styleCell.Children.Add(_styleBox);
+        var styleHint = SelectedPresetDescription();
+        var styleHintBlock = new TextBlock
+        {
+            Text = styleHint, FontSize = 11, Margin = new Thickness(2, 3, 0, 0), TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromRgb(0x88, 0x90, 0x9C))
+        };
+        styleCell.Children.Add(styleHintBlock);
+        _styleBox.SelectionChanged += (_, _) => styleHintBlock.Text = SelectedPresetDescription();
+        AddRow(form, 0, "样式预设", styleCell, "");
+
+        AddRow(form, 1, "文件标题", _titleBox, "同时作为答题卡主标题与默认文件名");
+        AddRow(form, 2, "副标题", _subtitleBox, "显示在主标题下方，可多行；留空则不显示（如「答题卡 科目：____ 考试时间：__ 分钟」）");
+        AddRow(form, 3, "纸张类型", _paperBox, "A4 每面 1 栏；A3 是一整张纸，可再分栏");
 
         var colPanel = new StackPanel { Orientation = Orientation.Horizontal };
         colPanel.Children.Add(_columnBox);
-        AddRow(form, 3, "栏数", colPanel, "A4 固定 1 栏；A3 可选 2 / 3 栏");
+        AddRow(form, 4, "栏数", colPanel, "A4 固定 1 栏；A3 可选 2 / 3 栏");
 
         var folderPanel = new DockPanel();
         var browse = new Button
@@ -173,10 +195,10 @@ public sealed class NewProjectDialog : Window
         DockPanel.SetDock(browse, Dock.Right);
         folderPanel.Children.Add(browse);
         folderPanel.Children.Add(_folderBox);
-        AddRow(form, 4, "保存位置", folderPanel, "选择项目文件要保存到的文件夹");
+        AddRow(form, 5, "保存位置", folderPanel, "选择项目文件要保存到的文件夹");
 
-        AddRow(form, 5, "文件名", _nameBox, "可修改；自动补 .dtk.json 后缀");
-        AddRow(form, 6, "初始内容", _sampleBox, "");
+        AddRow(form, 6, "文件名", _nameBox, "可修改；自动补 .dtk 后缀");
+        AddRow(form, 7, "初始内容", _sampleBox, "");
         root.Children.Add(form);
 
         Content = root;
@@ -208,8 +230,13 @@ public sealed class NewProjectDialog : Window
 
     private void SyncColumns()
     {
+        bool a4Only = StylePresets.IsA4Only(SelectedPreset());
+        if (a4Only && SelectedPaper() == PaperSize.A3)
+            _paperBox.SelectedIndex = 0;              // 广东样式强制回 A4
+        foreach (ComboBoxItem item in _paperBox.Items)
+            if (item.Tag is PaperSize ps) item.IsEnabled = !(a4Only && ps == PaperSize.A3);
         bool a3 = SelectedPaper() == PaperSize.A3;
-        _columnBox.IsEnabled = a3;
+        _columnBox.IsEnabled = a3 && !a4Only;
         // A4 强制 1 栏；A3 至少 2 栏（与 LayoutEngine 的 Clamp(2,3) 一致）
         foreach (ComboBoxItem item in _columnBox.Items)
         {
@@ -226,6 +253,16 @@ public sealed class NewProjectDialog : Window
     private int SelectedColumns() =>
         _columnBox.SelectedItem is ComboBoxItem ci && ci.Tag is int n ? n : 1;
 
+    private StylePresetKey SelectedPreset() =>
+        _styleBox.SelectedItem is ComboBoxItem si && si.Tag is StylePresetKey k ? k : StylePresetKey.Tongce1;
+
+    private string SelectedPresetDescription()
+    {
+        var key = SelectedPreset();
+        var info = StylePresets.All.FirstOrDefault(x => x.Key == key);
+        return info?.Description ?? "";
+    }
+
     /// <summary>把标题清洗成合法文件名（不含扩展名）。</summary>
     public static string SuggestedName(string title)
     {
@@ -236,16 +273,21 @@ public sealed class NewProjectDialog : Window
         return string.IsNullOrWhiteSpace(s) ? "答题卡" : s;
     }
 
-    /// <summary>最终文件全名（保证 .dtk.json 后缀）。</summary>
+    /// <summary>最终文件全名（统一 .dtk 后缀；输入旧 .dtk.json / .json 也归一到 .dtk）。</summary>
     public static string NormalizeFileName(string name)
     {
         string s = (name ?? "").Trim();
         foreach (char c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
         s = s.Trim();
         if (string.IsNullOrWhiteSpace(s)) s = SuggestedName("");
-        if (s.EndsWith(".dtk.json", StringComparison.OrdinalIgnoreCase)) return s;
-        if (s.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) s = s.Substring(0, s.Length - 5);
-        return s + ".dtk.json";
+        if (s.EndsWith(".dtk.json", StringComparison.OrdinalIgnoreCase))
+            s = s.Substring(0, s.Length - ".dtk.json".Length);
+        else if (s.EndsWith(".dtk", StringComparison.OrdinalIgnoreCase))
+            s = s.Substring(0, s.Length - ".dtk".Length);
+        else if (s.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            s = s.Substring(0, s.Length - ".json".Length);
+        if (string.IsNullOrWhiteSpace(s)) s = SuggestedName("");
+        return s + ".dtk";
     }
 
     private string FullPath()
@@ -300,7 +342,7 @@ public sealed class NewProjectDialog : Window
         {
             CreatedProject = CreateProjectFile(title, SelectedPaper(), SelectedColumns(),
                 _folderBox.Text.Trim(), _nameBox.Text, _sampleBox.IsChecked == true, path,
-                _subtitleBox.Text);
+                _subtitleBox.Text, SelectedPreset());
             DialogResult = true;
         }
         catch (Exception ex)
@@ -319,21 +361,31 @@ public sealed class NewProjectDialog : Window
     /// subtitle = null 表示沿用模板自带的副标题（示例模板 / 空白项目默认值）；传空串表示不要副标题。
     /// </summary>
     public static SheetProject CreateProjectFile(string title, PaperSize paper, int columns,
-        string folder, string fileName, bool useSample, string fullPath = "", string subtitle = null)
+        string folder, string fileName, bool useSample, string fullPath = "", string subtitle = null,
+        StylePresetKey preset = StylePresetKey.Tongce1)
     {
         if (string.IsNullOrWhiteSpace(title)) throw new ArgumentException("项目标题不能为空");
         if (string.IsNullOrWhiteSpace(folder)) throw new ArgumentException("请选择保存位置");
+        // 广东高考样式仅 A4 单栏：无论界面 / 命令行传入什么都收敛，避免 A3 上出现不适配的版式
+        if (StylePresets.IsA4Only(preset)) { paper = PaperSize.A4; columns = 1; }
 
         Directory.CreateDirectory(folder);
         string path = string.IsNullOrWhiteSpace(fullPath)
             ? Path.Combine(Path.GetFullPath(folder), NormalizeFileName(fileName))
             : Path.GetFullPath(fullPath);
 
-        var p = useSample ? SheetProject.CreateSample() : new SheetProject();
-        p.Settings.Title = title.Trim();
-        if (subtitle != null) p.Settings.Subtitle = subtitle.Trim().Length == 0 ? "" : subtitle.Trim();
-        p.Settings.Paper = paper;
-        p.Settings.Columns = paper == PaperSize.A4 ? 1 : Math.Clamp(columns, 2, 3);
+        SheetProject p;
+        if (preset == StylePresetKey.Zhixue)
+            p = StylePresets.Create(title, subtitle ?? "", paper, columns, preset, useSample);
+        else
+        {
+            p = useSample ? SheetProject.CreateSample() : new SheetProject();
+            p.Settings.Title = title.Trim();
+            if (subtitle != null) p.Settings.Subtitle = subtitle.Trim().Length == 0 ? "" : subtitle.Trim();
+            p.Settings.Paper = paper;
+            p.Settings.Columns = paper == PaperSize.A4 ? 1 : Math.Clamp(columns, 2, 3);
+            StylePresets.Apply(p, preset);
+        }
         p.Save(path);
 
         WelcomeStore.LastFolder = Path.GetDirectoryName(path) ?? folder;

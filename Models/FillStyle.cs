@@ -24,6 +24,10 @@ public sealed class FillStyleSettings
         Hint = "只作用于 [A] 里的字母；「跟随页面字体」= 使用「纸张与版式 → 字体」。下拉里可直接输入本机已安装的字体名")]
     public string ChoiceFontFamily { get; set; } = FollowPageFont;
 
+    [Prop("选择题选项颜色", Group = "选择题字符模板", Order = 2, IsColor = true,
+        Hint = "只作用于选择题的 [A] 括号与字母；留空 = 跟随页面文字/框线颜色。广东高考样式为品红色")]
+    public string ChoiceColor { get; set; } = "";
+
     [Prop("数字字号 (mm)", Group = "考号区字符模板", Order = 0, Min = 0.5, Max = 20,
         Hint = "只作用于考号区 [0] 里的 0~9 数字；与选择题的字母字号互不影响")]
     public double CandidateCharSizeMm { get; set; } = 3.6;

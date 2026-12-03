@@ -63,6 +63,8 @@ public sealed class MainWindow : Window
     private ModuleBase _dragModule;
     private bool _dragging;
     private bool _suppressSelection;
+    /// <summary>用户是否主动点选过模块（用于「添加模块」就近插入；列表载入时的默认选中不算）。</summary>
+    private bool _userPickedModule;
     private string _selectedRegionModuleId = "";
     /// <summary>在预览页精确点中的区域（解答题每题各有独立区域，只按模块 ID 无法区分）。</summary>
     private string _selectedRegionKey = "";
@@ -74,7 +76,10 @@ public sealed class MainWindow : Window
         public ModuleRegion Region;
         public Point Start;
         public double StartW, StartH, CurrentW, CurrentH;
+        public double StartX, StartY, CurrentX, CurrentY;
         public bool ChangeW, ChangeH;
+        /// <summary>true = 拖动整块移动位置（固定禁排区），false = 拖手柄改大小。</summary>
+        public bool MoveMode;
         public ShapeRect Rubber;
         public Border SizeLabel;
         public TextBlock SizeText;
@@ -121,6 +126,7 @@ public sealed class MainWindow : Window
         {
             if (e.Key == Key.Escape && _resize != null) { CancelResize(); RebuildOverlays(); }
         };
+        _moduleProps.ImportImage = path => _project?.ImportImage(path) ?? path;
         _moduleProps.ValueChanged += () => RefreshAll(false);
         _pageProps.ValueChanged += () => RefreshAll(false);
         _infoProps.ValueChanged += () => RefreshAll(false);
@@ -197,6 +203,16 @@ public sealed class MainWindow : Window
         editMenu.Items.Add(warnItem);
         editMenu.Items.Add(new Separator());
         editMenu.Items.Add(resetItem);
+        editMenu.Items.Add(new Separator());
+        var styleMenu = new MenuItem { Header = "应用样式预设" };
+        foreach (var pr in StylePresets.All)
+        {
+            var key = pr.Key;
+            var item = new MenuItem { Header = pr.Name };
+            item.Click += (_, _) => ApplyStylePreset(key);
+            styleMenu.Items.Add(item);
+        }
+        editMenu.Items.Add(styleMenu);
         menu.Items.Add(editMenu);
 
         // 视图
@@ -277,7 +293,7 @@ public sealed class MainWindow : Window
         _directResizeCheck.IsChecked = true;
         _directResizeCheck.VerticalAlignment = VerticalAlignment.Center;
         _directResizeCheck.Margin = new Thickness(0, 0, 6, 0);
-        _directResizeCheck.ToolTip = "开启后：在预览页点击某个区域即可选中它，拖右侧 / 下侧 / 右下角的手柄直接改宽高；解答题可点中每一道题，拖下方手柄单独改该题高度，无需在右侧输入数值。仅影响编辑预览，不改变打印与导出。";
+        _directResizeCheck.ToolTip = "开启后：在预览页点击某个区域即可选中它，拖右侧 / 下侧 / 右下角的手柄直接改宽高；解答题可点中每一道题，拖下方手柄单独改该题高度，双击题框可直接编辑框内文字（回车自己换行）。仅影响编辑预览，不改变打印与导出。";
         _directResizeCheck.Checked += (_, _) => { CancelResize(); RebuildOverlays(); };
         _directResizeCheck.Unchecked += (_, _) => { CancelResize(); RebuildOverlays(); };
         bar.Children.Add(_directResizeCheck);
@@ -418,6 +434,7 @@ public sealed class MainWindow : Window
         _moduleList.SelectionChanged += (_, _) =>
         {
             if (_suppressSelection) return;
+            _userPickedModule = true;       // 用户主动点选：之后添加模块时插到它下方
             _moduleProps.Build(SelectedModule);
             _tabs.SelectedIndex = 0;
             _selectedRegionModuleId = SelectedModule?.Id ?? "";
@@ -567,7 +584,7 @@ public sealed class MainWindow : Window
         if (!ConfirmDiscard("打开其它项目")) return;
         var dlg = new OpenFileDialog
         {
-            Filter = "答题卡项目|*.dtk.json|JSON|*.json|所有文件|*.*",
+            Filter = "答题卡项目|*.dtk;*.dtk.json|JSON|*.json|所有文件|*.*",
             Title = "打开答题卡项目"
         };
         if (dlg.ShowDialog() != true) return;
@@ -612,8 +629,10 @@ public sealed class MainWindow : Window
     {
         var dlg = new SaveFileDialog
         {
-            Filter = "答题卡项目|*.dtk.json",
-            FileName = "答题卡.dtk.json",
+            Filter = "答题卡项目|*.dtk|所有文件|*.*",
+            FileName = "答题卡.dtk",
+            DefaultExt = ".dtk",
+            AddExtension = true,
             Title = "另存为"
         };
         if (dlg.ShowDialog() != true) return false;
@@ -644,6 +663,26 @@ public sealed class MainWindow : Window
         _infoProps.Build(_project.HeaderTemplate);
         _faceProps.Build(_project.Settings.FaceId);
         _moduleProps.Build(SelectedModule);
+    }
+
+    /// <summary>把样式预设套用到当前项目：只改样式相关设置与已有非作答区外观，保留内容；结果可撤销（未保存）。</summary>
+    private void ApplyStylePreset(StylePresetKey key)
+    {
+        if (_project == null) return;
+        // 广东高考样式仅 A4 单栏：A3 项目应用时先确认转 A4，避免套出不适配的版式
+        bool needA4 = StylePresets.IsA4Only(key) && _project.Settings.Paper != PaperSize.A4;
+        var r = ConfirmDialog(
+            $"将当前项目切换为「{StylePresets.Name(key)}」样式？\n\n" +
+            "只调整样式相关设置（左侧识别条 / 页面标识与页脚位置 / 非作答区外观 / 考生信息栏版式），\n" +
+            "不会删除题目内容。智学网样式下考生信息栏主体固定，仅可改注意事项、缺考标记与手写字段文字。\n" +
+            (needA4 ? "【广东高考样式仅支持 A4】当前为 A3，应用后纸张将改为 A4 单栏。\n" : "") +
+            "切换后可继续编辑，保存前不覆盖原文件。",
+            "应用样式预设");
+        if (r == System.Windows.MessageBoxResult.Cancel) return;
+        if (needA4) { _project.Settings.Paper = PaperSize.A4; _project.Settings.Columns = 1; }
+        StylePresets.Apply(_project, key);
+        RebuildPanels();
+        RefreshAll(true);
     }
 
     private void RefreshAll(bool rebuildList)
@@ -757,10 +796,33 @@ public sealed class MainWindow : Window
         Canvas.SetLeft(hit, r.Bounds.X * D);
         Canvas.SetTop(hit, r.Bounds.Y * D);
         hit.ToolTip = $"{r.Label}\n当前 {r.Bounds.W:0.0} × {r.Bounds.H:0.0} mm\n" +
-                      (r.Kind == ModuleRegionKind.SolutionQuestion
-                          ? "点击选中，拖下方蓝色手柄单独改本题高度"
-                          : "点击选中，拖蓝色手柄直接改大小");
-        hit.PreviewMouseLeftButtonDown += (_, _) => SelectRegion(r);
+                      (r.Kind == ModuleRegionKind.NonAnswerBlock
+                          ? "拖动整块可移动位置，拖蓝色手柄改大小；所有题型会自动避开它"
+                          : r.Kind == ModuleRegionKind.SolutionQuestion
+                              ? "双击框内直接编辑文字（回车 = 自己换行）；点击选中，拖下方蓝色手柄单独改本题高度"
+                              : r.Kind == ModuleRegionKind.SolutionImage
+                                  ? $"拖动图片在所属{(r.ItemIndex < 0 ? "大题" : "小题")}区域内移动；拖右侧 / 下侧 / 右下角手柄改大小"
+                                  : "点击选中，拖蓝色手柄直接改大小");
+        if (r.Kind == ModuleRegionKind.NonAnswerBlock || r.Kind == ModuleRegionKind.SolutionImage)
+        {
+            hit.Cursor = Cursors.SizeAll;
+            hit.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                SelectRegion(r);              // 会重建 overlay，移动用的橡皮筋必须在这之后创建
+                BeginMove(overlay, r, e);
+            };
+        }
+        else hit.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ClickCount >= 2 && r.Kind == ModuleRegionKind.SolutionQuestion &&
+                r.IsFirstSegment && r.ItemIndex >= 0 && r.Module is SolutionModule)
+            {
+                e.Handled = true;
+                OpenBoxEditor(overlay, r);
+                return;
+            }
+            SelectRegion(r);
+        };
         hit.MouseEnter += (_, _) =>
         {
             if (!IsSelected(r))
@@ -772,6 +834,88 @@ public sealed class MainWindow : Window
         };
         hit.MouseLeave += (_, _) => { if (!IsSelected(r)) hit.Stroke = null; };
         overlay.Children.Add(hit);
+    }
+
+    private const string BoxEditorName = "SolutionBoxInlineEditor";
+
+    /// <summary>
+    /// 在解答题答题框内直接编辑：双击后把TextBox覆盖到框内文字区，
+    /// 回车由用户自己换行（不自动折行），Ctrl+Enter / 失焦完成，Esc 取消。
+    /// </summary>
+    private void OpenBoxEditor(Canvas overlay, ModuleRegion r)
+    {
+        if (_project == null || r.Module is not SolutionModule sol || r.ItemIndex < 0) return;
+        foreach (var old in overlay.Children.OfType<TextBox>()
+                     .Where(t => t.Name == BoxEditorName).ToList())
+            overlay.Children.Remove(old);
+
+        double D = Units.D;
+        const double pad = 2.5;
+        double headH = Math.Max(sol.FontSizeMm * 1.9, sol.FontSizeMm * 1.35);
+        double x = r.Bounds.X + pad;
+        double y = r.Bounds.Y + headH + 1.0;
+        double w = Math.Max(10, r.Bounds.W - pad * 2);
+        double h = Math.Max(8, r.Bounds.H - headH - 6.0);
+
+        string fam = _project.Settings.FontFamily;
+        var box = new TextBox
+        {
+            Name = BoxEditorName,
+            Text = sol.BoxTextFor(r.ItemIndex),
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.NoWrap,
+            FontFamily = new FontFamily(string.IsNullOrWhiteSpace(fam) ? "Microsoft YaHei" : fam),
+            FontSize = Math.Max(6, sol.FontSizeMm * D),
+            Foreground = new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x11)),
+            Background = Brushes.White,
+            BorderBrush = AccentBrush(),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(2),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            ToolTip = "回车 = 自己换行（不按框宽自动折行）；Ctrl+Enter 或点击别处完成，Esc 取消"
+        };
+        Canvas.SetLeft(box, x * D);
+        Canvas.SetTop(box, y * D);
+        box.Width = w * D;
+        box.Height = h * D;
+        overlay.Children.Add(box);
+        box.LostKeyboardFocus += (_, _) => CommitBoxEditor(box, r, false);
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                CommitBoxEditor(box, r, false);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                CommitBoxEditor(box, r, true);
+                e.Handled = true;
+            }
+        };
+        box.Focus();
+        box.SelectAll();
+        _status.Text = "框内编辑：回车换行（自己定义），Ctrl+Enter 或点击别处完成，Esc 取消";
+    }
+
+    /// <summary>完成 / 取消框内编辑：写回逐题内容后立即重排预览；取消则原样移除编辑框。</summary>
+    private void CommitBoxEditor(TextBox box, ModuleRegion r, bool cancel)
+    {
+        if (box == null || box.Parent == null) return;   // 已被重排移除，避免重复提交
+        var overlay = box.Parent as Canvas;
+        if (r.Module is SolutionModule sol && !cancel)
+        {
+            string text = box.Text.Replace("\r", "");
+            if (text != sol.BoxTextFor(r.ItemIndex))
+            {
+                sol.SetBoxText(r.ItemIndex, text);
+                overlay?.Children.Remove(box);
+                RefreshAll(false);
+                return;
+            }
+        }
+        overlay?.Children.Remove(box);
     }
 
     private bool IsSelected(ModuleRegion r) =>
@@ -861,10 +1005,60 @@ public sealed class MainWindow : Window
         // SelectModule 会触发列表 SelectionChanged（清空 Key），所以精确选中要在它之后设置
         _selectedRegionKey = r.Key;
         RebuildOverlays();
-        string tip = r.Kind == ModuleRegionKind.SolutionQuestion
-            ? "— 拖下方蓝色手柄即可单独改本题高度（其它题不变）"
-            : "— 拖右侧 / 下侧 / 右下角蓝色手柄即可直接改大小";
+        string tip = r.Kind == ModuleRegionKind.NonAnswerBlock
+            ? "— 拖动整块移动位置，拖右侧 / 下侧 / 右下角手柄改大小；所有题型会自动避开它"
+            : r.Kind == ModuleRegionKind.SolutionQuestion
+                ? "— 拖下方蓝色手柄即可单独改本题高度（其它题不变）"
+                : r.Kind == ModuleRegionKind.SolutionImage
+                    ? $"— 拖动图片在{(r.ItemIndex < 0 ? "大题" : "小题")}区域内移动；拖手柄改大小"
+                    : "— 拖右侧 / 下侧 / 右下角蓝色手柄即可直接改大小";
         _status.Text = $"已选中「{r.Label}」：{r.Bounds.W:0.0} × {r.Bounds.H:0.0} mm  " + tip;
+    }
+
+    /// <summary>拖动固定禁排区整块：橡皮筋跟随鼠标，松开后把新左上角写回模块。</summary>
+    private void BeginMove(Canvas overlay, ModuleRegion r, MouseButtonEventArgs e)
+    {
+        if (_directResizeCheck.IsChecked != true) return;
+        CancelResize();
+        double D = Units.D;
+        var rubber = new ShapeRect
+        {
+            Width = r.Bounds.W * D, Height = r.Bounds.H * D,
+            Fill = new SolidColorBrush(Color.FromArgb(30, 0x2F, 0x7D, 0xE1)),
+            Stroke = AccentBrush(), StrokeThickness = ScreenPx(1.6),
+            StrokeDashArray = new DoubleCollection { 5, 3 },
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(rubber, r.Bounds.X * D);
+        Canvas.SetTop(rubber, r.Bounds.Y * D);
+        overlay.Children.Add(rubber);
+
+        var sizeText = new TextBlock
+        {
+            Foreground = Brushes.White, FontSize = ScreenPx(11),
+            Text = $"X {r.Bounds.X:0.0} / Y {r.Bounds.Y:0.0} mm"
+        };
+        var sizeLabel = new Border
+        {
+            Background = AccentBrush(), CornerRadius = new CornerRadius(2),
+            Padding = new Thickness(ScreenPx(5), ScreenPx(2), ScreenPx(5), ScreenPx(2)),
+            IsHitTestVisible = false, Child = sizeText
+        };
+        Canvas.SetLeft(sizeLabel, r.Bounds.X * D);
+        Canvas.SetTop(sizeLabel, Math.Max(0, r.Bounds.Y * D - ScreenPx(24)));
+        overlay.Children.Add(sizeLabel);
+
+        _resize = new ResizeDrag
+        {
+            Overlay = overlay, Region = r, Start = e.GetPosition(overlay),
+            StartW = r.Bounds.W, StartH = r.Bounds.H,
+            CurrentW = r.Bounds.W, CurrentH = r.Bounds.H,
+            StartX = r.Bounds.X, StartY = r.Bounds.Y,
+            CurrentX = r.Bounds.X, CurrentY = r.Bounds.Y,
+            MoveMode = true, Rubber = rubber, SizeLabel = sizeLabel, SizeText = sizeText
+        };
+        overlay.CaptureMouse();
+        e.Handled = true;
     }
 
     private void BeginResize(Canvas overlay, ModuleRegion r, bool changeW, bool changeH,
@@ -917,6 +1111,24 @@ public sealed class MainWindow : Window
         var d = _resize;
         if (d == null || !ReferenceEquals(d.Overlay, sender)) return;
         var p = e.GetPosition(d.Overlay);
+        if (d.MoveMode)
+        {
+            var bound = d.Region.Kind == ModuleRegionKind.SolutionImage
+                ? d.Region.Container
+                : new RectMm(0, 0, d.Region.PageWidthMm, d.Region.PageHeightMm);
+            double nx = Math.Clamp(d.StartX + Units.Mm(p.X - d.Start.X), bound.X,
+                Math.Max(bound.X, bound.Right - d.StartW));
+            double ny = Math.Clamp(d.StartY + Units.Mm(p.Y - d.Start.Y), bound.Y,
+                Math.Max(bound.Y, bound.Bottom - d.StartH));
+            d.CurrentX = nx; d.CurrentY = ny;
+            Canvas.SetLeft(d.Rubber, nx * Units.D);
+            Canvas.SetTop(d.Rubber, ny * Units.D);
+            Canvas.SetLeft(d.SizeLabel, nx * Units.D);
+            Canvas.SetTop(d.SizeLabel, Math.Max(0, ny * Units.D - ScreenPx(24)));
+            d.SizeText.Text = $"X {nx:0.0} / Y {ny:0.0} mm";
+            _status.Text = $"移动「{d.Region.Label}」：X {nx:0.0}mm × Y {ny:0.0}mm — 松开鼠标应用";
+            return;
+        }
         double w = d.ChangeW
             ? Math.Clamp(d.StartW + Units.Mm(p.X - d.Start.X), d.Region.MinWidthMm, d.Region.MaxWidthMm)
             : d.StartW;
@@ -946,6 +1158,26 @@ public sealed class MainWindow : Window
         d.Overlay.ReleaseMouseCapture();
         d.Overlay.Children.Remove(d.Rubber);
         d.Overlay.Children.Remove(d.SizeLabel);
+        if (d.MoveMode)
+        {
+            if (Math.Abs(d.CurrentX - d.StartX) < 0.4 && Math.Abs(d.CurrentY - d.StartY) < 0.4)
+            {
+                RebuildOverlays();
+                return;
+            }
+            RegionResize.Move(d.Region, d.CurrentX, d.CurrentY);
+            RefreshAll(false);
+            var moved = _layout.Regions.FirstOrDefault(x =>
+                d.Region.Kind == ModuleRegionKind.SolutionImage
+                    ? x.Kind == ModuleRegionKind.SolutionImage && x.ImageId == d.Region.ImageId
+                    : x.Kind == ModuleRegionKind.NonAnswerBlock && x.ModuleId == d.Region.ModuleId);
+            _selectedRegionKey = moved?.Key ?? "";
+            _selectedRegionModuleId = d.Region.ModuleId;
+            RebuildOverlays();
+            _moduleProps.Build(SelectedModule);
+            _status.Text += $"   |   ✔ 「{d.Region.Label}」已移到 X {d.CurrentX:0.0} / Y {d.CurrentY:0.0} mm";
+            return;
+        }
         if (Math.Abs(d.CurrentW - d.StartW) < 0.4 && Math.Abs(d.CurrentH - d.StartH) < 0.4)
         {
             RebuildOverlays();
@@ -953,12 +1185,14 @@ public sealed class MainWindow : Window
         }
         RegionResize.Apply(d.Region, d.CurrentW, d.CurrentH);
         RefreshAll(false);
-        if (d.Region.Kind == ModuleRegionKind.SolutionQuestion)
+        if (d.Region.Kind == ModuleRegionKind.SolutionQuestion || d.Region.Kind == ModuleRegionKind.SolutionImage)
         {
-            // 该题框位置随高度变化，按「模块 + 题序号」重新定位选中态，手柄跟着新框走
+            // 区域矩形会随改动变化，按稳定标识重新定位选中态，手柄跟着新框走
             var updated = _layout.Regions.FirstOrDefault(x =>
-                x.Kind == ModuleRegionKind.SolutionQuestion &&
-                x.ModuleId == d.Region.ModuleId && x.ItemIndex == d.Region.ItemIndex);
+                d.Region.Kind == ModuleRegionKind.SolutionImage
+                    ? x.Kind == ModuleRegionKind.SolutionImage && x.ImageId == d.Region.ImageId
+                    : x.Kind == ModuleRegionKind.SolutionQuestion &&
+                      x.ModuleId == d.Region.ModuleId && x.ItemIndex == d.Region.ItemIndex);
             _selectedRegionKey = updated?.Key ?? "";
             _selectedRegionModuleId = d.Region.ModuleId;
             RebuildOverlays();
@@ -1063,7 +1297,14 @@ public sealed class MainWindow : Window
             if (ReferenceEquals(m, keep)) _moduleList.SelectedItem = item;
         }
         _suppressSelection = false;
-        if (_moduleList.SelectedItem == null && _moduleList.Items.Count > 0) _moduleList.SelectedIndex = 0;
+        if (_moduleList.SelectedItem == null && _moduleList.Items.Count > 0)
+        {
+            // 项目刚载入时的默认选中不算用户手动选择，别让新模块莫名其妙插到最前面
+            _suppressSelection = true;
+            _moduleList.SelectedIndex = 0;
+            _suppressSelection = false;
+            _userPickedModule = false;
+        }
         _moduleProps.Build(SelectedModule);
     }
 
@@ -1189,10 +1430,32 @@ public sealed class MainWindow : Window
     private void AddModule(string key)
     {
         var m = ModuleFactory.Create(key);
-        _project.Modules.Add(m);
+        if (m is NonAnswerModule na)
+        {
+            // 新建即可拖动定位：默认落在当前正在预览的那一面上，用户直接拖到想要的位置
+            na.FixedPlacement = true;
+            na.PlacementSet = true;
+            na.FixedPage = Math.Max(1, _currentPage + 1);
+            na.FixedX = 12;
+            na.FixedY = 45;
+            na.FixedWidthMm = 0;      // 0 = 占满所在栏内容宽度
+            na.HeightMm = 40;
+        }
+        // 用户点选过某个模块时，把新模块插到它「下方」（之后），其余模块相对顺序不变；
+        // 没有主动选择时仍追加到版面末尾（保持旧行为）。
+        var anchor = _userPickedModule ? SelectedModule : null;
+        int at = _project.Modules.Count;
+        if (anchor != null)
+        {
+            int i = _project.Modules.IndexOf(anchor);
+            if (i >= 0) at = i + 1;
+        }
+        _project.Modules.Insert(at, m);
         RefreshAll(true);
         SelectModule(m);
         _tabs.SelectedIndex = 0;
+        // 这个选中是程序自动完成的，不算用户手动点选；下次添加前没重新选过就仍追加末尾
+        _userPickedModule = false;
     }
 
     private void InsertImage()

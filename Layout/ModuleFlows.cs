@@ -37,7 +37,7 @@ public abstract class ModuleFlow
     /// ③ 按「指定区域高度 / 最小高度」调整整块尺寸（调大留白、调小等比压缩）；
     /// ④ 最外层补整组外框（跨栏续排时每栏各自成框）。所有模块都可用，非选择题模块默认开启外框。
     /// </summary>
-    private const double GroupFramePad = 2.8;
+    protected const double GroupFramePad = 2.8;
 
     public void FillWrapped(RectMm area, double bottom, bool force,
         LayoutContext ctx, List<DrawCmd> cmds, out double newY)
@@ -129,6 +129,10 @@ public abstract class ModuleFlow
             var b = r.Bounds;
             r.Bounds = new RectMm(b.X, originY + (b.Y - originY) * k,
                 b.W, Math.Max(1, b.H * k));
+            var c = r.Container;
+            if (c.W > 0 && c.H > 0)
+                r.Container = new RectMm(c.X, originY + (c.Y - originY) * k,
+                    c.W, Math.Max(1, c.H * k));
         }
     }
 
@@ -152,8 +156,14 @@ public abstract class ModuleFlow
         }
     }
 
+    /// <summary>
+    /// 模块标题占高：跨栏 / 跨页续排段可由「续排显示模块标题」关掉（连标题行高度一起省掉）。
+    /// 只控制模块标题；小题自己的「N题续」等在 SolutionFlow 里独立绘制，不受此处影响。
+    /// </summary>
     protected double TitleHeight(LayoutContext ctx) =>
-        Module.ShowTitle && !string.IsNullOrWhiteSpace(Module.Title) ? Module.TitleSizeMm * 1.5 : 0;
+        Module.ShowTitle && !string.IsNullOrWhiteSpace(Module.Title) &&
+        (Cursor == 0 || Module.ShowContinueTitle)
+            ? Module.TitleSizeMm * 1.5 : 0;
 
     protected void EmitTitle(RectMm area, ref double y, LayoutContext ctx, List<DrawCmd> cmds)
     {
@@ -256,6 +266,14 @@ public sealed class ChoiceFlow : ModuleFlow
             numW += 1.2;
         }
 
+        // 广东高考：AB 卷选择区占用左侧宽度，题目整体向右避让
+        double abW = m.ShowABVolumeBox
+            ? Math.Clamp(m.ABBoxWidthMm, 15, Math.Max(15, Math.Min(80, area.W * 0.4)))
+            : 0;
+        double abGap = abW > 0 ? Math.Max(0, m.ABRightGapMm) : 0;   // AB 框右侧留白（广东模板标题在框内可为 0）
+        double qX = area.X + abW + abGap;
+        double qW = Math.Max(20, area.W - (qX - area.X));
+
         // 逐题测量，找「最宽单题」与「最高行」，用统一的单元格尺寸，保证不重叠、不溢出栏宽
         double maxTotal = 0;
         for (int i = 0; i < m.QuestionCount; i++)
@@ -266,11 +284,13 @@ public sealed class ChoiceFlow : ModuleFlow
             maxTotal = Math.Max(maxTotal, p0.Total);
         }
 
-        double scale = maxTotal > area.W ? Math.Max(0.30, area.W / maxTotal) : 1.0;
+        double scale = maxTotal > qW ? Math.Max(0.30, qW / maxTotal) : 1.0;
         if (scale < 0.999)
             ctx.Warn($"「{m.Name}」单题实测宽度 {maxTotal:0.0}mm 超过栏宽，已自动缩放 {scale:0.00} 倍以保证整题不溢出。");
         var spec = baseSpec.Scaled(scale);
-        if (m.Display != ChoiceDisplay.Underline && spec.NeedsAutoFit(spec.UnitHeight))
+        // 显式指定题行间距的紧凑模板（广东高考）：字符按括号高度自动缩小是预期行为，不再误报
+        if (m.Display != ChoiceDisplay.Underline && m.RowGapMm < 0 &&
+            spec.NeedsAutoFit(spec.UnitHeight))
             ctx.Warn($"「{m.Name}」填涂框高 {spec.UnitHeight:0.0}mm 小于字符字号所需高度，" +
                      "已自动缩小 [A] 字符以保证完整显示；可在「全卷填涂样式」关闭「字符自动适应框高」。");
 
@@ -294,9 +314,11 @@ public sealed class ChoiceFlow : ModuleFlow
             maxRowH = Math.Max(m.RowHeightMm, baseUnitH + 2.0);
         }
         double rowH = maxRowH;
+        // 模块可单独指定题行间距；-1 表示沿用页面行间距，保持旧项目行为不变
+        double rowGap = m.RowGapMm >= 0 ? m.RowGapMm : ctx.S.LineGapMm;
 
         double colGap = m.ColumnGapMm;
-        int maxByWidth = Math.Max(1, (int)Math.Floor((area.W + colGap) / (itemW + colGap)));
+        int maxByWidth = Math.Max(1, (int)Math.Floor((qW + colGap) / (itemW + colGap)));
         int columns = m.QuestionLayout == ChoiceLayout.Vertical
             ? Math.Min(Math.Max(1, m.VerticalColumns), maxByWidth)
             : maxByWidth;
@@ -309,11 +331,17 @@ public sealed class ChoiceFlow : ModuleFlow
             if (force && th + rowH > bottom - y) rowH = Math.Max(4, bottom - y - th);
             EmitTitle(area, ref y, ctx, cmds);
         }
+        if (abW > 0)
+        {
+            // 广东样例：AB 卷框三行与三行选择题等高（行距 = 行高 + 题行间距）
+            double abH = (rowH + rowGap) * 3;
+            DrawABVolume(cmds, m, ctx, area.X, y, abW, Math.Min(bottom - y, abH));
+        }
 
         // 竖排：按列优先（column-major）——先向下填满第 1 列（1、2…），再换到右侧第 2 列（3、4…）
         if (m.QuestionLayout == ChoiceLayout.Vertical)
         {
-            double gap = ctx.S.LineGapMm;
+            double gap = rowGap;
             int remaining = m.QuestionCount - Cursor;
             int perColIdeal = (int)Math.Ceiling((double)remaining / columns);
             int rowsMax = Math.Max(1, (int)Math.Floor((bottom - y + gap) / (rowH + gap)));
@@ -324,12 +352,13 @@ public sealed class ChoiceFlow : ModuleFlow
             {
                 int col = k / rowsPerCol;
                 int r = k % rowsPerCol;
-                double x = area.X + col * (itemW + colGap);
+                double x = qX + col * (itemW + colGap);
                 double yy = y + r * (rowH + gap);
                 var labels = m.LabelsFor(Cursor + k);
                 if (labels.Length == 0) labels = new[] { "A" };
                 EmitQuestion(cmds, m, labels, baseSpec, numW, scale, spec, x, yy, itemW, rowH, Cursor + k, ctx);
             }
+            DrawRowSideBlocks(cmds, m, ctx, area.X, area.W, y, rowH * Math.Min(rowsPerCol, 8));
             Cursor += n;
             Done = Cursor >= m.QuestionCount;
             if (!Done) TitleDrawn = false;
@@ -348,7 +377,7 @@ public sealed class ChoiceFlow : ModuleFlow
                 h = Math.Max(4, bottom - y);
             }
             int count = Math.Min(columns, m.QuestionCount - Cursor);
-            double x = area.X;
+            double x = qX;
             for (int c = 0; c < count; c++, Cursor++)
             {
                 var labels = m.LabelsFor(Cursor);
@@ -356,7 +385,8 @@ public sealed class ChoiceFlow : ModuleFlow
                 EmitQuestion(cmds, m, labels, baseSpec, numW, scale, spec, x, y, itemW, h, Cursor, ctx);
                 x += itemW + colGap;
             }
-            y += h + ctx.S.LineGapMm;
+            DrawRowSideBlocks(cmds, m, ctx, area.X, area.W, y, h);
+            y += h + rowGap;
             rows++;
             if (force) break;
         }
@@ -365,11 +395,90 @@ public sealed class ChoiceFlow : ModuleFlow
         newY = y > bottom ? bottom : y;
     }
 
+    /// <summary>广东高考 AB 卷选择区：外框 + 试卷类型 / 试卷A □ / 试卷B □，右侧写「选择题」。</summary>
+    private static void DrawABVolume(List<DrawCmd> cmds, ChoiceModule m, LayoutContext ctx,
+        double x, double y, double w, double h)
+    {
+        string color = string.IsNullOrWhiteSpace(m.GroupFrameColor)
+            ? m.EffectiveBoxColor(ctx.S) : m.GroupFrameColor;
+        double stroke = Math.Max(0.15, ctx.S.BoxStrokeMm);
+        double fs = Math.Max(2.5, m.FontSizeMm);
+        cmds.Add(DrawCmd.Rect(x, y, w, h, color, "", stroke));
+        double rh = h / 3.0;
+        cmds.Add(DrawCmd.Text(x + 1, y, w - 2, rh, m.ABVolumeTitle ?? "", fs, ctx.Family,
+            color, TextAlign.Center, VAlign.Middle, true));
+        for (int i = 0; i < 2; i++)
+        {
+            double ry = y + rh * (i + 1);
+            string label = i == 0 ? m.ABLabelA : m.ABLabelB;
+            cmds.Add(DrawCmd.Text(x + 2, ry, w * 0.58, rh, label ?? "", fs, ctx.Family,
+                color, TextAlign.Left, VAlign.Middle));
+            cmds.Add(DrawCmd.Rect(x + w * 0.66, ry + (rh - 3.2) / 2, 4.2, 3.2, color, "", 0.25));
+        }
+        // 栏目标题：默认排在框右侧；留白为 0 时（广东 A4 模板）排在框内右侧，不占题目宽度
+        if (m.ABRightGapMm <= 0)
+            cmds.Add(DrawCmd.Text(x + w * 0.52, y, w * 0.46, h, m.ChoiceColumnTitle ?? "", fs + 0.4,
+                ctx.Family, color, TextAlign.Center, VAlign.Middle, true));
+        else
+            cmds.Add(DrawCmd.Text(x + w + 1, y, 16, h, m.ChoiceColumnTitle ?? "", fs + 0.4,
+                ctx.Family, color, TextAlign.Center, VAlign.Middle, true));
+    }
+
+    /// <summary>广东高考：每一行选择题左右各一个黑色实心长方形。</summary>
+    // 广东 A4 模板：纸边横向识别块只在整组画一次（不是每行都画），用页面绝对毫米坐标
+    private static bool _edgeBlocksDrawn;
+    public static void ResetEdgeBlocks() => _edgeBlocksDrawn = false;
+
+    private static void DrawRowSideBlocks(List<DrawCmd> cmds, ChoiceModule m, LayoutContext ctx,
+        double areaX, double areaW, double y, double h)
+    {
+        var s = ctx.S;
+        // 广东样式：纸边横向识别块（只在首行画一次，绝对坐标，不压在选择题外框上）
+        if (s.ShowEdgeBlocks)
+        {
+            if (_edgeBlocksDrawn) return;
+            _edgeBlocksDrawn = true;
+            double edgePageW = s.Paper == PaperSize.A3 ? 420.0 : 210.0;
+            double ebw = Math.Clamp(s.EdgeBlockWidthMm, 0.5, 20);
+            double ebh = Math.Clamp(s.EdgeBlockHeightMm, 0.5, 20);
+            double ebi = Math.Max(0, s.EdgeBlockInsetMm);
+            double yT = Math.Max(0, s.EdgeBlockTopMm), yB = Math.Max(yT, s.EdgeBlockBottomMm);
+            int cnt = Math.Clamp(s.EdgeBlockCount, 1, 40);
+            string ec = string.IsNullOrWhiteSpace(m.RowSideBlockColor) ? "#000000" : m.RowSideBlockColor;
+            for (int i = 0; i < cnt; i++)
+            {
+                double cy = cnt == 1 ? (yT + yB) / 2.0 : yT + (yB - yT) * i / (cnt - 1);
+                double ey = cy - ebh / 2.0;
+                cmds.Add(DrawCmd.Rect(ebi, ey, ebw, ebh, ec, ec, 0));
+                cmds.Add(DrawCmd.Rect(edgePageW - ebi - ebw, ey, ebw, ebh, ec, ec, 0));
+            }
+            return;
+        }
+        if (!m.ShowRowSideBlocks) return;
+        double bw = Math.Clamp(m.RowSideBlockWidthMm, 1, 30);
+        double bh = Math.Clamp(m.RowSideBlockHeightMm, 1, 30);
+        double gap = Math.Max(0, m.RowSideBlockGapMm);   // 0 = 黑块中心压在整组外框线上，正数向外移
+        double framePad = m.ShowGroupFrame ? GroupFramePad : 0;
+        double frameX = areaX - framePad;                // FillWrapped 给 Fill 的是内缩后的排版区，外框在更外侧
+        double frameW = areaW + framePad * 2;
+        double pageW = ctx.S.Paper == PaperSize.A3 ? 420.0 : 210.0;
+        double lx = Math.Max(0, frameX - bw / 2.0 - gap);
+        double rx = Math.Min(Math.Max(0, pageW - bw), frameX + frameW - bw / 2.0 + gap);
+        double by = y + (h - bh) / 2.0;
+        string color = string.IsNullOrWhiteSpace(m.RowSideBlockColor)
+            ? "#000000" : m.RowSideBlockColor;
+        cmds.Add(DrawCmd.Rect(lx, by, bw, bh, color, color, 0));
+        cmds.Add(DrawCmd.Rect(rx, by, bw, bh, color, color, 0));
+    }
+
     private static void EmitQuestion(List<DrawCmd> cmds, ChoiceModule m, string[] labels,
         FillStyleSpec baseSpec, double numW, double scale, FillStyleSpec spec,
         double x, double y, double itemW, double h, int index, LayoutContext ctx)
     {
         string fam = ctx.Family, txt = ctx.S.TextColor, box = m.EffectiveBoxColor(ctx.S);
+        // 广东高考样式：选择题 [A] 括号与字母单独指定颜色，题号 / 手写线仍用常规颜色
+        string optColor = string.IsNullOrWhiteSpace(ctx.S.FillStyle.ChoiceColor)
+            ? box : ctx.S.FillStyle.ChoiceColor;
         double fs = m.FontSizeMm * scale, stroke = ctx.S.BoxStrokeMm;
         double x0 = x;
         // 可选的小题框：整道题（题号 + 选项 / 手写线）单独成框，颜色与线型取通用组的「小题框」设置
@@ -411,7 +520,7 @@ public sealed class ChoiceFlow : ModuleFlow
                 {
                     double uw = p.BoxW[i] * scale;
                     FillStyleRenderer.Draw(cmds, x0, y + i * step + spec.OffsetYMm, uw, p.UnitH,
-                        labels[i], spec, fam, txt, box);
+                        labels[i], spec, fam, optColor, optColor);
                 }
                 // 竖排后手写横线画在整列选项的右侧
                 x0 += p.MaxBoxW * scale;
@@ -422,7 +531,7 @@ public sealed class ChoiceFlow : ModuleFlow
                 for (int i = 0; i < labels.Length; i++)
                 {
                     double uw = p.BoxW[i] * scale;
-                    FillStyleRenderer.Draw(cmds, x0, uy, uw, uh, labels[i], spec, fam, txt, box);
+                    FillStyleRenderer.Draw(cmds, x0, uy, uw, uh, labels[i], spec, fam, optColor, optColor);
                     x0 += uw + m.OptionGapMm * scale;
                 }
             }
@@ -455,19 +564,21 @@ public sealed class BlankFlow : ModuleFlow
             if (!Fits(y, TitleHeight(ctx) + rowH, bottom, force)) { newY = y; return; }
             EmitTitle(area, ref y, ctx, cmds);
         }
-        // 一行多空：把栏宽按「每行空数」均分，每格是一个完整的空（空号 + 横线 + 可选小框）。
-        // cols = 1 时 cellW = area.W、gap = 0，绘制结果与旧版逐行实现完全一致。
+        // cols = 每行小题（题号）数；每题空数可单独设定（BlanksFor），未设定沿用默认值。
+        // 默认 cols=1、每题 1 空时 cellW = area.W、gap = 0，绘制结果与旧版逐空实现完全一致。
         int cols = Math.Clamp(m.BlanksPerRow, 1, 12);
-        double gap = cols > 1 ? Math.Max(0, m.BlankGapMm) : 0;
+        int maxPerQ = 1;
+        for (int i = 0; i < Math.Min(cols, m.BlankCount); i++) maxPerQ = Math.Max(maxPerQ, m.BlanksFor(i));
+        double gap = (cols > 1 || maxPerQ > 1) ? Math.Max(0, m.BlankGapMm) : 0;
         double CellWidth(int n) => Math.Max(1, (area.W - (n - 1) * gap) / n);
-        // 栏太窄 / 每行空数太多时自动收敛列数，保证每格至少能放下空号与一小段横线
-        while (cols > 1 && CellWidth(cols) < 14)
+        // 栏太窄时自动收敛每行小题数：旧版每格至少 14mm；多空时每空至少约 14mm
+        double minCell = maxPerQ == 1 ? 14 : 12 + maxPerQ * 14 + (maxPerQ - 1) * gap;
+        while (cols > 1 && CellWidth(cols) < minCell)
         {
             cols--;
-            if (cols == 1) gap = 0;
+            if (cols == 1 && maxPerQ == 1) gap = 0;
         }
-        double cellW = CellWidth(cols);
-        if (cols == 1) gap = 0;
+        if (cols == 1 && maxPerQ == 1) gap = 0;
         int lines = Math.Max(1, m.LinesPerBlank);
 
         for (int guard = 0; Cursor < m.BlankCount; guard++)
@@ -479,25 +590,54 @@ public sealed class BlankFlow : ModuleFlow
                 h = Math.Max(4, bottom - y);
             }
             int n = Math.Min(cols, m.BlankCount - Cursor);
+            var counts = new int[n];
+            int totalBlanks = 0;
             for (int c = 0; c < n; c++)
             {
-                double cellX = area.X + c * (cellW + gap);
+                counts[c] = m.BlanksFor(Cursor + c);
+                totalBlanks += counts[c];
+            }
+            // 同一行所有空等宽：按各小题空数分配宽度，空数多的小题自动占更宽的区域。
+            double innerGap = Math.Max(0, totalBlanks - n) * gap;
+            double unitW = Math.Max(1, (area.W - Math.Max(0, n - 1) * gap - innerGap) /
+                                       Math.Max(1, totalBlanks));
+            double cellX = area.X;
+            for (int c = 0; c < n; c++)
+            {
+                int perQ = counts[c];
+                double cellW = Math.Max(1, perQ * unitW + Math.Max(0, perQ - 1) * gap);
+                // 一个小题只画一次题号；题号后面横排 perQ 个空，共用这个题号
                 string num = $"{m.NumberFor(Cursor + c)}.";
                 double nw = m.ShowNumber ? TextMeasurer.Width(num, m.FontSizeMm, fam) + 1.5 : 0;
-                if (cols > 1) nw = Math.Min(nw, cellW * 0.6);   // 空号不能吃掉整格
+                if (n > 1) nw = Math.Min(nw, cellW * 0.6);   // 空号不能吃掉整格
                 if (m.ShowNumber)
                     cmds.Add(DrawCmd.Text(cellX, y, nw, h, num, m.FontSizeMm, fam, txt,
                         TextAlign.Left, VAlign.Middle));
-                double avail = Math.Max(1, cellW - nw - 1);
-                double lineW = m.BlankWidthMm > 0 ? Math.Min(m.BlankWidthMm, avail) : avail;
-                for (int l = 0; l < lines; l++)
+                double blanksX = cellX + nw;
+                double blanksW = Math.Max(1, cellW - nw);
+                double slotW = Math.Max(1, (blanksW - (perQ - 1) * gap) / perQ);
+                for (int b = 0; b < perQ; b++)
                 {
-                    double ly = y + (l + 0.82) * h / lines;
-                    cmds.Add(DrawCmd.Line(cellX + nw, ly, cellX + nw + lineW, ly, box, stroke));
+                    double sx = blanksX + b * (slotW + gap);
+                    double avail = Math.Max(1, slotW - 1);
+                    double lineW = m.BlankWidthMm > 0 ? Math.Min(m.BlankWidthMm, avail) : avail;
+                    for (int l = 0; l < lines; l++)
+                    {
+                        double ly = y + (l + 0.82) * h / lines;
+                        cmds.Add(DrawCmd.Line(sx, ly, sx + lineW, ly, box, stroke));
+                    }
+                    if (m.ShowFrame)
+                    {
+                        // 旧版单空：外框覆盖题号，保持不变；一题多空：每空各自成框
+                        if (perQ == 1)
+                            cmds.Add(DrawCmd.Rect(cellX, y, cellW, h, m.EffectiveItemFrameColor(ctx.S), "",
+                                stroke * 0.8, dashed: m.ItemFramePattern == LinePattern.Dashed));
+                        else
+                            cmds.Add(DrawCmd.Rect(sx, y, slotW, h, m.EffectiveItemFrameColor(ctx.S), "",
+                                stroke * 0.8, dashed: m.ItemFramePattern == LinePattern.Dashed));
+                    }
                 }
-                if (m.ShowFrame)
-                    cmds.Add(DrawCmd.Rect(cellX, y, cellW, h, m.EffectiveItemFrameColor(ctx.S), "",
-                        stroke * 0.8, dashed: m.ItemFramePattern == LinePattern.Dashed));
+                cellX += cellW + gap;
             }
             Cursor += n;
             y += h + ctx.S.LineGapMm;
@@ -518,6 +658,8 @@ public sealed class SolutionFlow : ModuleFlow
     private int _splitQ = -1;
     /// <summary>该题已在前一栏 / 前一页画出的高度。</summary>
     private double _splitDrawn;
+    /// <summary>大题级图片只在模块首段画一次，跨栏续排不重复。</summary>
+    private bool _bigImagesDrawn;
 
     public SolutionFlow(ModuleBase m) : base(m) { }
     protected override int Total() => ((SolutionModule)Module).QuestionCount;
@@ -540,21 +682,33 @@ public sealed class SolutionFlow : ModuleFlow
             double h = Math.Min(remain, avail);
             if (h < 8)
             {
-                if (!force) { newY = y; return; }
-                // 实在放不下：放弃这道题的剩余部分，避免分页死循环
-                _splitQ = -1; _splitDrawn = 0; Cursor = Math.Min(Cursor + 1, m.QuestionCount);
+                // 续排剩余不足 8mm：这段尾巴不值得单独占一栏（画出来既看不见又会被布局引擎
+                // 判成「无进展」，导致整栏留白、整个模块被丢弃、后续模块被推到下一栏）。
+                // 放弃尾巴并把本题记为完成；Done 必须同步更新，布局引擎才会正常出队并
+                // 继续用后面的模块填满这一栏，而不是报警告后换栏。
+                _splitQ = -1; _splitDrawn = 0;
+                Cursor = Math.Min(Cursor + 1, m.QuestionCount);
                 Done = Cursor >= m.QuestionCount;
                 newY = y;
                 return;
             }
             DrawUnit(area, ctx, cmds, m, _splitQ, y, h, cont: true, texts, fam, txt, box, stroke);
             y += h;
-            if (remain - h <= 0.5) { _splitQ = -1; _splitDrawn = 0; Cursor++; }
-            else _splitDrawn += h;
-            Done = Cursor >= m.QuestionCount && _splitQ < 0;
-            TitleDrawn = true;
-            newY = Math.Min(y, bottom);
-            return;
+            if (remain - h > 0.5)
+            {
+                // 一栏仍装不完这一题：本栏到此为止，换栏 / 换面继续这道题
+                _splitDrawn += h;
+                Done = false;
+                TitleDrawn = true;
+                newY = Math.Min(y, bottom);
+                return;
+            }
+            // 这一题已在本栏收尾。必须继续往下排后面的题目：
+            // 若在这里 return，布局引擎会认为本模块尚未完成而结束本栏，
+            // 后续题目被推到下一栏，续排段下方留下大片空白，出现「衔接不上」的断层。
+            _splitQ = -1; _splitDrawn = 0; Cursor++;
+            TitleDrawn = true;                     // 续排段不重复模块标题
+            y += Math.Max(0, ctx.S.LineGapMm);     // 与下一题之间保留正常题间距
         }
 
         if (!TitleDrawn)
@@ -564,6 +718,15 @@ public sealed class SolutionFlow : ModuleFlow
                 (m.AllowQuestionSplit ? SplitMinPartMm : m.HeightFor(Cursor));
             if (!Fits(y, need, bottom, force)) { newY = y; return; }
             EmitTitle(area, ref y, ctx, cmds);
+        }
+        // 大题级图片（QuestionIndex = -1）：以模块首段标题以下的区域为活动范围，
+        // 只在第一栏画一次；续排段不重复，避免跨页出现多份。
+        if (!_bigImagesDrawn && Cursor == 0 && _splitQ < 0 && bottom - y >= 4)
+        {
+            var bigBox = new RectMm(area.X, y, area.W, bottom - y);
+            DrawImagesIn(m.Images?.Where(p => p != null && p.QuestionIndex < 0),
+                bigBox, ctx, cmds, m, -1, "大题图片");
+            _bigImagesDrawn = true;
         }
         for (; Cursor < m.QuestionCount; Cursor++)
         {
@@ -578,12 +741,25 @@ public sealed class SolutionFlow : ModuleFlow
                 else if (m.AllowQuestionSplit && avail >= SplitMinPartMm)
                 {
                     // 单题跨页：本栏先画能放下的部分，余下部分到下一栏 / 下一页以「N题续」继续
+                    double tail = h - avail;
+                    if (tail < 8)
+                    {
+                        // 拆完后下一栏只剩不到 8mm 的尾巴，不值得再开一栏画「N题续」：
+                        // 那段会因高度过小被判「无进展」，整栏留白、后续内容被推到右边栏。
+                        // 本栏直接把题框画到栏底收尾（视觉上只差 <8mm）。
+                        DrawUnit(area, ctx, cmds, m, Cursor, y, avail, cont: false, texts, fam, txt, box, stroke);
+                        Cursor++;
+                        Done = Cursor >= m.QuestionCount;
+                        if (!Done) TitleDrawn = false;
+                        newY = Math.Min(y + avail + ctx.S.LineGapMm, bottom);
+                        return;
+                    }
                     DrawUnit(area, ctx, cmds, m, Cursor, y, avail, cont: false, texts, fam, txt, box, stroke);
                     _splitQ = Cursor;
                     _splitDrawn = avail;
                     Done = false;
                     TitleDrawn = false;      // 下一段重新画模块标题（带（续））
-                    newY = Math.Min(bottom, bottom);
+                    newY = bottom;
                     return;
                 }
                 else break;
@@ -595,6 +771,47 @@ public sealed class SolutionFlow : ModuleFlow
         Done = Cursor >= m.QuestionCount;
         if (!Done) TitleDrawn = false;
         newY = Math.Min(y, bottom);
+    }
+
+    /// <summary>
+    /// 在指定答题区域内画插入的图片。图片坐标相对区域左上角，超出部分收敛到区域内；
+    /// 顺便收集可拖动区域，拖动手柄的活动范围就是此区域。
+    /// </summary>
+    private static void DrawImagesIn(IEnumerable<SolutionImage> images, RectMm box,
+        LayoutContext ctx, List<DrawCmd> cmds, SolutionModule m, int idx, string label)
+    {
+        if (images == null || box.W < 4 || box.H < 4) return;
+        foreach (var pic in images)
+        {
+            if (string.IsNullOrWhiteSpace(pic.ImagePath)) continue;
+            string path = ctx.Project.ResolveImagePath(pic.ImagePath);
+            if (!File.Exists(path)) continue;
+
+            double w = pic.WidthMm > 0 ? pic.WidthMm : 30;
+            double h = pic.HeightMm > 0 ? pic.HeightMm : 18;
+            if (ImageUtil.TrySize(path, out double pw, out double ph))
+            {
+                if (pic.WidthMm <= 0 && pic.HeightMm > 0) w = h * pw / ph;
+                else if (pic.HeightMm <= 0) h = w * ph / pw;
+            }
+            w = Math.Clamp(w, 4, box.W);
+            h = Math.Clamp(h, 4, box.H);
+            double x = box.X + Math.Clamp(pic.Xmm, 0, Math.Max(0, box.W - w));
+            double y = box.Y + Math.Clamp(pic.Ymm, 0, Math.Max(0, box.H - h));
+            cmds.Add(DrawCmd.Image(x, y, w, h, path));
+            if (ctx.CollectRegions)
+                ctx.Regions.Add(new ModuleRegion
+                {
+                    Kind = ModuleRegionKind.SolutionImage,
+                    ModuleId = m.Id, Module = m, ImageId = pic.Id,
+                    Label = label, PageIndex = ctx.PageIndex, Column = ctx.Column,
+                    Bounds = new RectMm(x, y, w, h), Container = box,
+                    ItemIndex = idx,
+                    MinWidthMm = 4, MaxWidthMm = Math.Max(4, box.W),
+                    MinHeightMm = 4, MaxHeightMm = Math.Max(4, box.H),
+                    CanResizeHeight = true
+                });
+        }
     }
 
     /// <summary>画一道题（或它的一段）：外框 + 题号/分数/题干 + 引导线 + 可拖拽区域。</summary>
@@ -633,13 +850,42 @@ public sealed class SolutionFlow : ModuleFlow
         // 首行横线从「题号 + 分数」之后开始：题号与分数都占行首，横线不压在分数下面。
         // 未开启分数时 scoreW = 0，起点仍是题号右侧；续排段一律通栏。
         double hw = numW + scoreW;
+
+        // 框内自定义内容（仅首段渲染）：题号行下方、引导线上方。
+        // 换行完全由用户输入决定（不按框宽自动折行）；过长时只缩小字号，保证不裁字也不越框。
+        double lineTop = y + headH;
+        if (!cont)
+        {
+            string boxBody = m.BoxTextFor(idx);
+            if (!string.IsNullOrWhiteSpace(boxBody))
+            {
+                string[] userLines = boxBody.Split('\n');
+                double cw = Math.Max(1, area.W - pad * 2);
+                double fs = m.FontSizeMm;
+                double widest = userLines.Max(l => TextMeasurer.Width(l, fs, fam));
+                if (widest > cw && widest > 0)
+                {
+                    double fitted = fs * cw / widest * 0.99;
+                    if (fitted < 1.2)
+                        ctx.Warn($"第 {m.NumberFor(idx)} 题框内文字过长，已缩到最小字号；请在框内手动换行以避免溢出。");
+                    fs = Math.Max(0.6, fitted);
+                }
+                double lh = fs * 1.35;
+                double avail = Math.Max(2, (y + h) - lineTop - 3.0);   // 至少给引导线留 3mm
+                double cH = Math.Min(userLines.Length * lh, avail);
+                cmds.Add(DrawCmd.Text(area.X + pad, lineTop + 1.0, cw, cH,
+                    boxBody, fs, fam, txt, TextAlign.Left, VAlign.Top, wrap: false));
+                lineTop = lineTop + 1.0 + cH + 2.0;
+            }
+        }
+
         if (m.ShowGuideLines)
         {
             string gl = string.IsNullOrWhiteSpace(m.GuideLineColor) ? box : m.GuideLineColor;
             double gs = m.GuideLineStrokeMm > 0 ? m.GuideLineStrokeMm : stroke * 0.6;
             bool gd = m.GuideLinePattern == LinePattern.Dashed;
 
-            double lineTop = y + headH;
+            // lineTop 已考虑框内自定义内容占用的高度
             double gap = Math.Max(2.0, m.GuideGapMm);
             double x0 = area.X + pad, x1 = area.X + area.W - pad;
             double bottomLimit = y + h - Math.Max(2.0, gs);
@@ -659,7 +905,7 @@ public sealed class SolutionFlow : ModuleFlow
             }
             else
             {
-                double span = Math.Max(0, h - headH);
+                double span = Math.Max(0, (y + h) - lineTop);
                 if (m.GuideLineCount > 0)
                 {
                     count = Math.Min(m.GuideLineCount, Math.Max(1, (int)Math.Floor(span / 3.0)));
@@ -684,6 +930,12 @@ public sealed class SolutionFlow : ModuleFlow
                 cmds.Add(DrawCmd.Line(sx, gy, x1, gy, gl, gs, gd));
             }
         }
+
+        // 插入本小题的图片（仅首段绘制；续排段不重复出现），活动范围就是本题答题框。
+        if (!cont)
+            DrawImagesIn(m.Images?.Where(p => p != null && p.QuestionIndex == idx),
+                new RectMm(area.X, y, area.W, h), ctx, cmds, m, idx,
+                $"第 {m.NumberFor(idx)} 题答题框内图片");
 
         // 每道题的答题区都是可直接在预览页点选、拖高度的区域（整组区域另由 FillWrapped 收集）
         if (ctx.CollectRegions)
@@ -891,12 +1143,6 @@ public sealed class NonAnswerFlow : ModuleFlow
     {
         var m = (NonAnswerModule)Module;
         double y = area.Y;
-        string border = string.IsNullOrWhiteSpace(m.BorderColor)
-            ? m.EffectiveBoxColor(ctx.S) : m.BorderColor;
-        string text = string.IsNullOrWhiteSpace(m.TextColor) ? ctx.S.TextColor : m.TextColor;
-        string fill = string.IsNullOrWhiteSpace(m.BackgroundColor) ? "" : m.BackgroundColor;
-        bool showBorder = m.BorderStyle != BorderPattern.None && m.BorderStrokeMm > 0;
-
         if (!TitleDrawn)
         {
             if (!Fits(y, TitleHeight(ctx) + m.HeightMm, bottom, force)) { newY = y; return; }
@@ -905,20 +1151,8 @@ public sealed class NonAnswerFlow : ModuleFlow
         if (Cursor < 1)
         {
             double h = Math.Min(m.HeightMm, Math.Max(8, bottom - y));
-            // 背景与边框是同一个矩形：无边框时把描边设空，仅保留填充
-            if (!string.IsNullOrWhiteSpace(fill) || showBorder)
-                cmds.Add(DrawCmd.Rect(area.X, y, area.W, h,
-                    showBorder ? border : "", fill,
-                    showBorder ? m.BorderStrokeMm : 0,
-                    dashed: showBorder && m.BorderStyle == BorderPattern.Dashed));
-            if (m.Hatch)
-                AddHatch(cmds, area.X, y, area.W, h, border,
-                    Math.Max(2, m.HatchGapMm), Math.Max(0.08, m.BorderStrokeMm * 0.7));
-            double pad = m.PaddingMm;
-            cmds.Add(DrawCmd.Text(area.X + pad, y + pad,
-                Math.Max(1, area.W - pad * 2), Math.Max(1, h - pad * 2),
-                m.Text, m.FontSizeMm, ctx.Family, text,
-                m.Align, m.TextVAlign, wrap: true));
+            // 旧的顺序排版模式（仅用于旧项目定位探测）：与固定禁排区共用同一套绘制
+            NonAnswerRenderer.Draw(cmds, new RectMm(area.X, y, area.W, h), m, ctx);
             Cursor = 1;
             y += h + ctx.S.LineGapMm;
         }
@@ -927,7 +1161,7 @@ public sealed class NonAnswerFlow : ModuleFlow
     }
 
     /// <summary>在矩形内画 45° 平行斜线（y = x + c），端点按矩形四边裁剪，绝不画出区域。</summary>
-    private static void AddHatch(List<DrawCmd> cmds, double X, double Y,
+    public static void AddHatch(List<DrawCmd> cmds, double X, double Y,
         double W, double H, string color, double gap, double stroke)
     {
         double cMin = Y - (X + W), cMax = Y + H - X;
@@ -940,6 +1174,48 @@ public sealed class NonAnswerFlow : ModuleFlow
             if (x1 <= x2 && x1 >= X - 0.01 && x2 <= X + W + 0.01 &&
                 y1 >= Y - 0.01 && y2 <= Y + H + 0.01)
                 cmds.Add(DrawCmd.Line(x1, y1, x2, y2, color, stroke));
+        }
+    }
+}
+
+/// <summary>
+/// 固定禁排区的绘制：按「整面纸张」的绝对毫米矩形画一块背景 / 边框 / 文字，
+/// 与顺序排版模式共用同一套外观，保证切换前后样式一致。
+/// </summary>
+public static class NonAnswerRenderer
+{
+    public static void Draw(List<DrawCmd> cmds, RectMm rect, NonAnswerModule m, LayoutContext ctx)
+    {
+        string border = string.IsNullOrWhiteSpace(m.BorderColor)
+            ? m.EffectiveBoxColor(ctx.S) : m.BorderColor;
+        string text = string.IsNullOrWhiteSpace(m.TextColor) ? ctx.S.TextColor : m.TextColor;
+        string fill = string.IsNullOrWhiteSpace(m.BackgroundColor) ? "" : m.BackgroundColor;
+        bool showBorder = m.BorderStyle != BorderPattern.None && m.BorderStrokeMm > 0;
+
+        // 背景与边框是同一个矩形：无边框时把描边设空，仅保留填充
+        if (!string.IsNullOrWhiteSpace(fill) || showBorder)
+            cmds.Add(DrawCmd.Rect(rect.X, rect.Y, rect.W, rect.H,
+                showBorder ? border : "", fill,
+                showBorder ? m.BorderStrokeMm : 0,
+                dashed: showBorder && m.BorderStyle == BorderPattern.Dashed));
+        if (m.Hatch)
+            NonAnswerFlow.AddHatch(cmds, rect.X, rect.Y, rect.W, rect.H, border,
+                Math.Max(2, m.HatchGapMm), Math.Max(0.08, m.BorderStrokeMm * 0.7));
+
+        double pad = m.PaddingMm;
+        cmds.Add(DrawCmd.Text(rect.X + pad, rect.Y + pad,
+            Math.Max(1, rect.W - pad * 2), Math.Max(1, rect.H - pad * 2),
+            m.Text, m.FontSizeMm, ctx.Family, text,
+            m.Align, m.TextVAlign, wrap: true));
+
+        // 中央实心方块（智学网样式的灰色禁排条中间的黑色块），画在文字之上
+        if (m.ShowCenterBlock)
+        {
+            double cbw = Math.Min(rect.W, Math.Max(1, m.CenterBlockWidthMm));
+            double cbh = Math.Min(rect.H, Math.Max(1, m.CenterBlockHeightMm));
+            string cbc = string.IsNullOrWhiteSpace(m.CenterBlockColor) ? text : m.CenterBlockColor;
+            cmds.Add(DrawCmd.Rect(rect.X + (rect.W - cbw) / 2.0, rect.Y + (rect.H - cbh) / 2.0,
+                cbw, cbh, cbc, cbc, 0));
         }
     }
 }

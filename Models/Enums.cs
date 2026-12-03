@@ -9,17 +9,21 @@ public enum DigitBoxStyle { Box, Literal }
 /// <summary>填涂尺寸来源：跟随全卷模板，或本模块单独设定。</summary>
 public enum FillSizeSource { FollowTemplate, Custom }
 public enum MarkerStyle { Square, Triangle }
-public enum FaceIdStyle { CombinedBoxes, MovingDots }
+public enum FaceIdStyle { CombinedBoxes, MovingDots, ComplementarySingle }
 public enum ImageAlign { Left, Center, Right }
 /// <summary>模块区域变窄后在栏内的水平位置。</summary>
 public enum RegionAlign { Left, Center, Right }
 public enum InfoBarMode { BarcodeOnly, CandidateNoOnly, Both }
+/// <summary>考生信息栏版式：统测样式1 = 全部外观可自定义；智学网 / 广东高考 = 固定版式，仅文字内容可改。</summary>
+public enum InfoBarStyle { Custom = 0, ZhixueFixed = 1, GuangdongFixed = 2 }
+/// <summary>智学网固定版式下考号区形式：填涂考号 / 粘贴条形码。</summary>
+public enum ZhixueInputMode { CandidateNo = 0, Barcode = 1 }
 /// <summary>选择题的题目排列：横排 = 每行尽量多题；竖排 = 每行只放一题。</summary>
 public enum ChoiceLayout { Horizontal, Vertical }
 /// <summary>选择题的选项排列：横排 = A B C D 左右并排；竖排 = 每个选项单独占一行。</summary>
 public enum OptionLayout { Horizontal, Vertical }
 public enum HeaderScope { FrontFirstColumn, AllFrontColumns, SpanFrontSide }
-public enum CornerAnchor { TopLeft, TopRight, BottomLeft, BottomRight }
+public enum CornerAnchor { TopLeft, TopRight, BottomLeft, BottomRight, TopCenter, BottomCenter }
 public enum IdOrientation { Horizontal, Vertical }
 public enum TextAlign { Left, Center, Right }
 public enum VAlign { Top, Middle, Bottom }
@@ -54,6 +58,7 @@ public static class EnumText
         [MarkerStyle.Triangle] = "实心三角",
         [FaceIdStyle.CombinedBoxes] = "矩形框黑白组合（位置固定）",
         [FaceIdStyle.MovingDots] = "黑色方块定位点（位置随面变化）",
+        [FaceIdStyle.ComplementarySingle] = "单块左右互补（正反面位置对应）",
         [ImageAlign.Left] = "左对齐",
         [ImageAlign.Center] = "居中",
         [ImageAlign.Right] = "右对齐",
@@ -63,6 +68,11 @@ public static class EnumText
         [InfoBarMode.BarcodeOnly] = "仅条形码区",
         [InfoBarMode.CandidateNoOnly] = "仅涂考号区",
         [InfoBarMode.Both] = "条形码区 + 涂考号区",
+        [InfoBarStyle.Custom] = "统测样式1（外观可自定义）",
+        [InfoBarStyle.ZhixueFixed] = "智学网样式（固定版式）",
+        [InfoBarStyle.GuangdongFixed] = "广东高考样式（固定版式）",
+        [ZhixueInputMode.CandidateNo] = "填涂考号",
+        [ZhixueInputMode.Barcode] = "粘贴条形码",
         [ChoiceLayout.Horizontal] = "横排（每行按栏宽尽量多题）",
         [ChoiceLayout.Vertical] = "竖排（每题独占区块，可多列并排）",
         [OptionLayout.Horizontal] = "横排（A B C D 左右并排）",
@@ -74,6 +84,8 @@ public static class EnumText
         [CornerAnchor.TopRight] = "右上角",
         [CornerAnchor.BottomLeft] = "左下角",
         [CornerAnchor.BottomRight] = "右下角",
+        [CornerAnchor.TopCenter] = "顶部居中",
+        [CornerAnchor.BottomCenter] = "底部居中",
         [IdOrientation.Horizontal] = "横向排列",
         [IdOrientation.Vertical] = "纵向排列",
         [TextAlign.Left] = "靠左",
@@ -121,5 +133,11 @@ public sealed class PropAttribute : Attribute
     public bool IsColor { get; set; }
     public string[] Options { get; set; }
     public int Order { get; set; }
+    /// <summary>智学网固定信息栏下仍可编辑（仅文字内容）。</summary>
+    public bool ZhixueContent { get; set; }
+    /// <summary>仅统测样式1显示；智学网 / 广东固定版式下隐藏。</summary>
+    public bool CustomOnly { get; set; }
+    /// <summary>广东高考固定信息栏下仍可编辑（仅文字内容）。</summary>
+    public bool GuangdongContent { get; set; }
     public PropAttribute(string label) { Label = label; }
 }

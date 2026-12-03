@@ -9,7 +9,11 @@ public enum ModuleRegionKind
     /// <summary>考号填涂网格（「涂考号区」指定宽 / 指定总高参数）。</summary>
     CandidateGrid,
     /// <summary>解答题某一题的答题区（只调该题高度）。</summary>
-    SolutionQuestion
+    SolutionQuestion,
+    /// <summary>解答题答题框内的图片：可在所属大题 / 小题区域内拖动与改大小。</summary>
+    SolutionImage,
+    /// <summary>固定禁排区（非作答区）：可在预览里直接拖动位置与大小。</summary>
+    NonAnswerBlock
 }
 
 /// <summary>
@@ -31,13 +35,19 @@ public sealed class ModuleRegion
     public double ContentX;
     public double MinWidthMm = 2, MaxWidthMm = 1000;
     public double MinHeightMm = 8, MaxHeightMm = 400;
+    /// <summary>所在印刷面的纸张尺寸，供固定禁排区拖动时做边界收敛。</summary>
+    public double PageWidthMm = 420, PageHeightMm = 297;
     /// <summary>指定区域高度只对模块的第一段生效；续排段只显示、只调宽度。</summary>
     public bool IsFirstSegment;
     public bool CanResizeHeight;
     /// <summary>区域内第几项（解答题 = 0 基题序号）；其它区域为 -1。</summary>
     public int ItemIndex = -1;
+    /// <summary>解答题框内图片：对应 SolutionImage.Id（ItemIndex = 所属题序号，-1 = 大题）。</summary>
+    public string ImageId = "";
+    /// <summary>图片可移动的所属区域（大题首段区域或某一小题答题框），页面毫米坐标。</summary>
+    public RectMm Container;
 
-    public string Key => $"{Kind}|{ModuleId}|{ItemIndex}|{PageIndex}|{Column}|" +
+    public string Key => $"{Kind}|{ModuleId}|{ImageId}|{ItemIndex}|{PageIndex}|{Column}|" +
                          $"{Bounds.X:0.0}|{Bounds.Y:0.0}";
 }
 
@@ -56,6 +66,17 @@ public static class RegionResize
     {
         double w = Math.Clamp(wMm, r.MinWidthMm, r.MaxWidthMm);
         double h = Math.Clamp(hMm, r.MinHeightMm, r.MaxHeightMm);
+        if (r.Kind == ModuleRegionKind.NonAnswerBlock)
+        {
+            if (r.Module is NonAnswerModule na)
+            {
+                na.FixedWidthMm = Math.Round(w, 1);
+                na.HeightMm = Math.Round(h, 1);
+                na.FixedPlacement = true;
+                na.PlacementSet = true;
+            }
+            return;
+        }
         if (r.Kind == ModuleRegionKind.CandidateGrid)
         {
             if (r.Module is not StudentInfoModule info) return;
@@ -68,6 +89,19 @@ public static class RegionResize
         {
             // 单题只改高度；宽度仍由整组「区域大小」统一控制
             if (r.Module is SolutionModule sol) sol.SetQuestionHeight(r.ItemIndex, h);
+            return;
+        }
+        if (r.Kind == ModuleRegionKind.SolutionImage)
+        {
+            if (r.Module is not SolutionModule solImg) return;
+            var pic = solImg.Images?.FirstOrDefault(x => x.Id == r.ImageId);
+            if (pic == null) return;
+            var box = r.Container;
+            pic.WidthMm = Math.Round(Math.Clamp(w, 4, Math.Max(4, box.W)), 1);
+            pic.HeightMm = Math.Round(Math.Clamp(h, 4, Math.Max(4, box.H)), 1);
+            // 放大后不能把图片顶出所属区域
+            pic.Xmm = Math.Round(Math.Clamp(pic.Xmm, 0, Math.Max(0, box.W - pic.WidthMm)), 1);
+            pic.Ymm = Math.Round(Math.Clamp(pic.Ymm, 0, Math.Max(0, box.H - pic.HeightMm)), 1);
             return;
         }
         var m = r.Module;
@@ -84,9 +118,48 @@ public static class RegionResize
         }
     }
 
+    /// <summary>把可拖动区域移到新的左上角（整面毫米坐标），写回模块属性。</summary>
+    public static void Move(ModuleRegion r, double xMm, double yMm)
+    {
+        if (r.Kind == ModuleRegionKind.SolutionImage)
+        {
+            if (r.Module is not SolutionModule solImg) return;
+            var pic = solImg.Images?.FirstOrDefault(x => x.Id == r.ImageId);
+            if (pic == null) return;
+            var box = r.Container;
+            // 用当前实际尺寸收敛：拖到区域边缘时图片整体留在区域内
+            double iw = Math.Min(Math.Max(4, pic.WidthMm > 0 ? pic.WidthMm : r.Bounds.W), box.W);
+            double ih = Math.Min(Math.Max(4, pic.HeightMm > 0 ? pic.HeightMm : r.Bounds.H), box.H);
+            pic.Xmm = Math.Round(Math.Clamp(xMm - box.X, 0, Math.Max(0, box.W - iw)), 1);
+            pic.Ymm = Math.Round(Math.Clamp(yMm - box.Y, 0, Math.Max(0, box.H - ih)), 1);
+            return;
+        }
+        if (r.Kind != ModuleRegionKind.NonAnswerBlock || r.Module is not NonAnswerModule na) return;
+        // 用模块当前尺寸做边界收敛：先改过大小再拖动时，旧区域矩形已经过时
+        double w = na.FixedWidthMm > 0 ? na.FixedWidthMm : Math.Max(1, r.Bounds.W);
+        double h = Math.Max(1, na.HeightMm);
+        na.FixedX = Math.Round(Math.Clamp(xMm, 0, Math.Max(0, r.PageWidthMm - w)), 1);
+        na.FixedY = Math.Round(Math.Clamp(yMm, 0, Math.Max(0, r.PageHeightMm - h)), 1);
+        na.FixedPage = r.PageIndex + 1;
+        na.FixedPlacement = true;
+        na.PlacementSet = true;
+    }
+
     /// <summary>把所选区域恢复成默认自适应大小。</summary>
     public static void Reset(ModuleRegion r)
     {
+        if (r.Kind == ModuleRegionKind.NonAnswerBlock && r.Module is NonAnswerModule na)
+        {
+            na.FixedWidthMm = 0;     // 恢复成占满所在栏内容宽度
+            na.HeightMm = 40;
+            return;
+        }
+        if (r.Kind == ModuleRegionKind.SolutionImage && r.Module is SolutionModule solPic)
+        {
+            var pic = solPic.Images?.FirstOrDefault(x => x.Id == r.ImageId);
+            if (pic != null) { pic.Xmm = 0; pic.Ymm = 0; }
+            return;
+        }
         if (r.Kind == ModuleRegionKind.CandidateGrid && r.Module is StudentInfoModule info)
         {
             info.CandidateAreaWidthMm = 0;
